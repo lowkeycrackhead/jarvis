@@ -83,7 +83,7 @@ if (-not (Test-Path $envFile) -and (Test-Path $envExample)) {
 }
 
 # Read OLLAMA_MODEL from .env (default llama3.2:3b)
-$ollamaModel = "llama3.2:3b"
+$ollamaModel = "llama3.2:1b"
 if (Test-Path $envFile) {
     foreach ($line in Get-Content $envFile) {
         if ($line -match '^\s*OLLAMA_MODEL\s*=\s*(.+?)\s*$') {

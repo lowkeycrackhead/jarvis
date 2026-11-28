@@ -733,7 +733,6 @@ input[type="range"] { flex: 1; accent-color: var(--blue); height: 28px; cursor: 
 <section class="log" id="log" aria-live="polite"></section>
 
 <nav class="quick-strip" id="quickStrip" aria-label="Quick touch commands">
-  <button class="qchip accent" type="button" data-send="explain what is on my screen"><i></i>See Screen</button>
   <button class="qchip accent" type="button" data-send="summarize my clipboard"><i></i>Clipboard</button>
   <button class="qchip" type="button" data-send="system status"><i></i>PC Status</button>
   <button class="qchip" type="button" data-send="open spotify"><i></i>Spotify</button>
@@ -783,7 +782,7 @@ input[type="range"] { flex: 1; accent-color: var(--blue); height: 28px; cursor: 
 
     <!-- Live PC Telemetry -->
     <div class="card" id="pcTelemetryCard">
-      <div class="card-title"><span>Live PC Telemetry</span><button class="msg-act" id="refreshSys" type="button">Refresh</button></div>
+      <div class="card-title"><span>Live PC Telemetry</span><span style="display:flex;gap:6px;"><button class="msg-act" id="freeRamBtn" type="button" title="Unload local Ollama model from RAM">Free RAM</button><button class="msg-act" id="refreshSys" type="button">Refresh</button></span></div>
       <div class="gauges">
         <div class="gauge">
           <div class="gauge-val" id="gCpu">--%</div>
@@ -817,7 +816,7 @@ input[type="range"] { flex: 1; accent-color: var(--blue); height: 28px; cursor: 
         <span class="slider-val" id="brVal">75%</span>
       </div>
       <div class="act-grid" style="margin-top:12px;">
-        <button class="act-btn" type="button" data-send="explain what is on my screen">See My Screen</button>
+        <button class="act-btn" type="button" data-send="open spotify">Open Spotify</button>
         <button class="act-btn" type="button" data-send="summarize my clipboard">Summarize Clip</button>
         <button class="act-btn" type="button" data-sysact="screenshot">Screenshot</button>
         <button class="act-btn" type="button" data-sysact="lock">Lock PC</button>
@@ -867,7 +866,7 @@ input[type="range"] { flex: 1; accent-color: var(--blue); height: 28px; cursor: 
     <h2>At your service, Sir.</h2>
     <p>Tap or hold the voice-reactive core, open the HUD Panel for live PC gauges, timers &amp; notes, or tap any quick command below.</p>
     <div class="sug">
-      <button type="button" data-send="explain what is on my screen"><b>Screen Vision</b><span>Captures &amp; explains what's on your screen</span></button>
+      <button type="button" data-send="how is the weather today"><b>Live Weather</b><span>Checks live Celsius weather conditions</span></button>
       <button type="button" data-send="open spotify"><b>Open Spotify</b><span>Launches your Spotify desktop app</span></button>
       <button type="button" data-send="system status"><b>Live PC Status</b><span>Checks CPU, RAM, and battery level</span></button>
       <button type="button" data-send="summarize my clipboard"><b>Summarize Clipboard</b><span>Reads &amp; explains what you copied</span></button>
@@ -986,11 +985,11 @@ input[type="range"] { flex: 1; accent-color: var(--blue); height: 28px; cursor: 
   var wavePhase = 0, energyBoost = 0;
 
   function resizeBg(){
-    var dpr = Math.min(window.devicePixelRatio || 1, 2);
+    var dpr = Math.min(window.devicePixelRatio || 1, 1.5);
     bgCanvas.width = Math.floor(window.innerWidth * dpr);
     bgCanvas.height = Math.floor(window.innerHeight * dpr);
     bgCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    var count = Math.min(68, Math.max(26, Math.floor((window.innerWidth * window.innerHeight) / 19000)));
+    var count = Math.min(36, Math.max(16, Math.floor((window.innerWidth * window.innerHeight) / 36000)));
     while(particles.length < count){
       particles.push({ x: Math.random() * window.innerWidth, y: Math.random() * window.innerHeight, vx: (Math.random() - 0.5) * 0.45, vy: (Math.random() - 0.5) * 0.45, r: Math.random() * 1.8 + 1.1 });
     }
@@ -1152,8 +1151,10 @@ input[type="range"] { flex: 1; accent-color: var(--blue); height: 28px; cursor: 
     waveCtx.lineWidth = 2;
     waveCtx.stroke();
 
-    requestAnimationFrame(animateVisuals);
+    if(!document.hidden){ animFrameId = requestAnimationFrame(animateVisuals); } else { animFrameId = null; }
   }
+  var animFrameId = null;
+  document.addEventListener('visibilitychange', function(){ if(!document.hidden && !animFrameId){ animFrameId = requestAnimationFrame(animateVisuals); } });
 
   window.addEventListener('pointermove', function(e){
     pointer.tx = e.clientX; pointer.ty = e.clientY; pointer.active = true;
@@ -1279,6 +1280,7 @@ input[type="range"] { flex: 1; accent-color: var(--blue); height: 28px; cursor: 
   $('closeDrawer').addEventListener('click', function(){ sfxTap(); setDrawer(false); });
   drawerBg.addEventListener('click', function(){ setDrawer(false); });
   $('refreshSys').addEventListener('click', function(){ sfxTap(); fetchSystem(); showToast('Telemetry refreshed'); });
+  $('freeRamBtn').addEventListener('click', function(){ sfxTap(); fetch('/api/system/unload', { method: 'POST' }).then(function(r){ return r.json(); }).then(function(d){ showToast(d.message || 'RAM freed'); fetchSystem(); }).catch(function(){ showToast('RAM cleanup requested'); }); });
 
   $('personaSeg').addEventListener('click', function(e){
     var b = e.target.closest('button'); if(!b) return;
@@ -1567,7 +1569,6 @@ input[type="range"] { flex: 1; accent-color: var(--blue); height: 28px; cursor: 
   var islandEl = $('dynamicIsland'), islandTxt = $('islandTxt'), islandMeta = $('islandMeta');
   var spotBg = $('spotBg'), spotInput = $('spotInput'), spotList = $('spotList');
   var spotCommands = [
-    { title: 'See My Screen', desc: 'Capture & explain what is on your screen', cmd: 'explain what is on my screen', tag: 'Vision' },
     { title: 'Open Spotify', desc: 'Launch Spotify desktop app', cmd: 'open spotify', tag: 'Music' },
     { title: 'Play Song on Spotify', desc: 'Type a song to play directly in Spotify', fill: 'play  in spotify', tag: 'Music' },
     { title: 'Summarize Clipboard', desc: 'Read & summarize what you copied', cmd: 'summarize my clipboard', tag: 'Utility' },
@@ -1831,66 +1832,6 @@ input[type="range"] { flex: 1; accent-color: var(--blue); height: 28px; cursor: 
   }
 
 
-  /* --- Browser-Native Screen Vision (works on Vercel without Pillow!) --- */
-  function isVisionPrompt(t){
-    return /(on my screen|look at my screen|read my screen|explain my screen|see my screen|analyze my screen)/i.test(t);
-  }
-  function browserScreenVision(question){
-    if(!navigator.mediaDevices || !navigator.mediaDevices.getDisplayMedia){
-      addMsg('error', 'Screen capture is not supported in this browser. Try Chrome or Edge on desktop.');
-      return Promise.resolve();
-    }
-    busy = true;
-    addMsg('you', question);
-    setState('thinking', 'Select a screen or window to share…');
-    startTimer('Capturing screen…');
-    updateStopControls();
-    return navigator.mediaDevices.getDisplayMedia({ video: true, audio: false })
-      .then(function(stream){
-        var video = document.createElement('video');
-        video.srcObject = stream;
-        video.muted = true;
-        return video.play().then(function(){
-          return new Promise(function(resolve){ setTimeout(resolve, 220); });
-        }).then(function(){
-          var w = video.videoWidth || 1280, h = video.videoHeight || 720;
-          var scale = Math.min(1, 1280 / Math.max(w, h));
-          var cv = document.createElement('canvas');
-          cv.width = Math.round(w * scale);
-          cv.height = Math.round(h * scale);
-          cv.getContext('2d').drawImage(video, 0, 0, cv.width, cv.height);
-          stream.getTracks().forEach(function(tr){ tr.stop(); });
-          var dataUrl = cv.toDataURL('image/jpeg', 0.82);
-          setState('thinking', 'Analyzing your screen…');
-          taskLabel.textContent = 'Analyzing screen…';
-          return fetch('/api/vision', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ image: dataUrl, question: question })
-          });
-        });
-      })
-      .then(function(r){ return r.json().then(function(d){ if(!r.ok) throw new Error(d.error || 'Vision error'); return d; }); })
-      .then(function(d){
-        stopTimer();
-        var ans = d.reply || 'Done, Sir.';
-        addMsg('jarvis', ans);
-        return say(ans);
-      })
-      .catch(function(err){
-        stopTimer();
-        if(err && err.name === 'NotAllowedError'){
-          addMsg('cancelled', 'Screen share cancelled, Sir.');
-        } else {
-          addMsg('error', 'Screen Vision error: ' + (err && err.message ? err.message : 'Unable to capture screen.'));
-        }
-      })
-      .then(function(){
-        busy = false; stopTimer(); idle(); resumeRec();
-      });
-  }
-
-
   /* --- Instant Cloud Web-Link Matcher (runs synchronously inside click/Enter so Brave never blocks popups) --- */
   function matchCloudUrl(text){
     var low = String(text || '').toLowerCase().trim();
@@ -1936,7 +1877,6 @@ input[type="range"] { flex: 1; accent-color: var(--blue); height: 28px; cursor: 
 
   function send(text){
     if(busy) return Promise.resolve();
-    if(isCloud && isVisionPrompt(text)) return browserScreenVision(text);
     var preOpenedUrl = isCloud ? matchCloudUrl(text) : null;
     if(preOpenedUrl) triggerOpenUrl(preOpenedUrl);
     busy = true; offline = false;
@@ -2040,16 +1980,25 @@ input[type="range"] { flex: 1; accent-color: var(--blue); height: 28px; cursor: 
   function ping(){
     fetch('/api/health').then(function(r){ return r.json().then(function(d){
       setConn(r.ok);
+      if(d && d.cloud){ isCloud = true; var bs = document.querySelector('.brand-sub'); if(bs) bs.textContent = d.supabase_ready ? 'CLOUD · SUPABASE' : 'CLOUD HUD'; var tc = $('pcTelemetryCard'); if(tc) tc.style.display = 'none'; var cc = $('pcControlsCard'); if(cc) cc.style.display = 'none'; useServer = false; updateMicLabel(); var mm = $('micMode'); if(mm) mm.style.display = 'none'; }
       if(d && d.provider) updateAiBtn(d.provider, d.ollama_model, d.ollama_ready);
       if(d && d.persona) updatePersonaUI(d.persona);
-      if(d && d.cloud){ isCloud = true; var bs = document.querySelector('.brand-sub'); if(bs) bs.textContent = d.supabase_ready ? 'CLOUD · SUPABASE' : 'CLOUD HUD'; var tc = $('pcTelemetryCard'); if(tc) tc.style.display = 'none'; var cc = $('pcControlsCard'); if(cc) cc.style.display = 'none'; useServer = false; updateMicLabel(); var mm = $('micMode'); if(mm) mm.style.display = 'none'; }
     }); }).catch(function(){ setConn(false); });
   }
-  var aiModes = ['auto', 'ollama', 'gemini'], aiModeIdx = 0;
+  var aiModes = ['auto', 'ollama', 'gemini'], aiModeIdx = 0, detectedOllamaModel = '';
   function updateAiBtn(p, model, ready){
-    var label = p === 'ollama' ? ('AI: Ollama (' + (model || 'llama3.2:3b') + ')')
-      : p === 'gemini' ? 'AI: Gemini'
-      : ('AI: Auto' + (ready ? ' · Ollama' : ''));
+    if(model) detectedOllamaModel = model;
+    if(isCloud){
+      $('aiMode').textContent = 'AI: Gemini 2.5';
+      $('aiMode').classList.add('active-pill');
+      $('aiMode').title = 'Running on Google Gemini 2.5 Cloud';
+      aiModeIdx = 2;
+      return;
+    }
+    var mLabel = detectedOllamaModel ? (' (' + detectedOllamaModel + ')') : '';
+    var label = p === 'ollama' ? ('AI: Ollama' + mLabel)
+      : p === 'gemini' ? 'AI: Gemini 2.5'
+      : ('AI: Auto' + (ready ? (' · ' + (detectedOllamaModel || 'Ollama')) : ' · Gemini 2.5'));
     $('aiMode').textContent = label;
     $('aiMode').classList.toggle('active-pill', p === 'ollama' || ready);
     var i = aiModes.indexOf(p);
@@ -2057,8 +2006,13 @@ input[type="range"] { flex: 1; accent-color: var(--blue); height: 28px; cursor: 
   }
   $('aiMode').addEventListener('click', function(){
     sfxTap();
+    if(isCloud){
+      showToast('Cloud mode uses Gemini 2.5');
+      this.blur();
+      return;
+    }
     var next = aiModes[(aiModeIdx + 1) % aiModes.length];
-    updateAiBtn(next, 'llama3.2:3b', false);
+    updateAiBtn(next, detectedOllamaModel, false);
     showToast('AI mode → ' + next.toUpperCase());
     fetch('/api/provider', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ provider: next }) })
       .then(function(r){ return r.json(); }).then(function(d){ updateAiBtn(d.provider, d.ollama_model, d.ollama_ready); }).catch(function(){});

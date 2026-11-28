@@ -132,8 +132,10 @@ CANDIDATE_MODELS: list[str] = list(
 )
 
 # Local Ollama configuration (defaults to llama3.2:3b, ideal for 16 GB RAM + Intel Arc)
-DEFAULT_OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "llama3.2:3b").strip() or "llama3.2:3b"
+DEFAULT_OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "llama3.2:1b").strip() or "llama3.2:1b"
 OLLAMA_BASE_URL = os.getenv("OLLAMA_URL", "http://127.0.0.1:11434").rstrip("/")
+OLLAMA_KEEP_ALIVE = os.getenv("OLLAMA_KEEP_ALIVE", "60s").strip() or "60s"
+OLLAMA_NUM_CTX = int(os.getenv("OLLAMA_NUM_CTX", "768") or "768")
 # AI_PROVIDER: "auto" (Ollama local if running -> Gemini -> backup), "ollama", or "gemini"
 ai_provider: str = os.getenv("AI_PROVIDER", "gemini" if IS_CLOUD else "auto").strip().lower() or ("gemini" if IS_CLOUD else "auto")
 if ai_provider not in {"auto", "ollama", "gemini"}:
@@ -184,6 +186,29 @@ def set_persona(mode: str) -> str:
     global _active_chat
     _active_chat = None
     return extras.set_persona(mode)
+
+
+
+def unload_ollama_model() -> bool:
+    """Immediately unload the active Ollama model from RAM/VRAM (keep_alive=0) and run GC."""
+    import gc
+    model = _resolved_ollama_model or DEFAULT_OLLAMA_MODEL
+    ok = False
+    try:
+        req = urllib.request.Request(
+            f"{OLLAMA_BASE_URL}/api/chat",
+            data=json.dumps({"model": model, "messages": [], "keep_alive": 0}).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=3) as _:
+            ok = True
+    except Exception:
+        pass
+    if len(_conversation_history) > 10:
+        del _conversation_history[:-10]
+    gc.collect()
+    return ok
 
 
 def clear_memory() -> None:
@@ -237,7 +262,7 @@ def _ensure_mixer() -> bool:
     return _mixer_initialized
 
 
-_ensure_mixer()
+# Lazy mixer init: only initialized inside speak() when local audio is actually used
 
 
 _gemini_last_error: str = ""
@@ -249,7 +274,7 @@ def get_gemini_last_error() -> str:
 
 def _get_api_key() -> str:
     _load_env_files()
-    raw = os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY") or ""
+    raw = os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY") or os.getenv("NEXT_PUBLIC_GEMINI_API_KEY") or os.getenv("gemini_api_key") or ""
     clean = raw.strip().strip('"').strip("'")
     if "put_your_" in clean.lower():
         return ""
@@ -319,7 +344,7 @@ def _probe_ollama_model(force: bool = False) -> str | None:
                 return None
 
             # Match preferred model first, then fast 3B/4B voice models, then first installed model
-            priority = [preferred, "llama3.2:3b", "gemma3:4b", "phi4-mini", "llama3.2:1b"]
+            priority = [preferred, "llama3.2:1b", "llama3.2:3b", "gemma3:4b", "phi4-mini"]
             for target in priority:
                 t_low = target.lower()
                 for name in installed:
@@ -351,9 +376,10 @@ def _ask_ollama(prompt: str) -> str | None:
             "model": model,
             "messages": messages,
             "stream": False,
-            "keep_alive": "10m",
+            "keep_alive": OLLAMA_KEEP_ALIVE,
             "options": {
                 "num_predict": 160,
+                "num_ctx": OLLAMA_NUM_CTX,
                 "temperature": 0.4,
             },
         }
@@ -391,8 +417,8 @@ def _stream_ollama(prompt: str):
         "model": model,
         "messages": messages,
         "stream": True,
-        "keep_alive": "10m",
-        "options": {"num_predict": 180, "temperature": 0.4},
+        "keep_alive": OLLAMA_KEEP_ALIVE,
+        "options": {"num_predict": 180, "num_ctx": OLLAMA_NUM_CTX, "temperature": 0.4},
     }
     req = urllib.request.Request(
         f"{OLLAMA_BASE_URL}/api/chat",
@@ -445,7 +471,7 @@ def stream_ai_reply(command: str):
                 collected.append(tok)
                 yield tok
             if collected:
-                _conversation_history.append((prompt, "".join(collected).strip()))
+                _conversation_history.append((prompt, "".join(collected).strip())); del _conversation_history[:-10]
                 return
             if ai_provider == "ollama":
                 yield (
@@ -457,7 +483,7 @@ def stream_ai_reply(command: str):
         if ai_provider in {"gemini", "auto"} and not is_cancelled():
             gemini_ans = _ask_gemini(prompt)
             if gemini_ans:
-                _conversation_history.append((prompt, gemini_ans))
+                _conversation_history.append((prompt, gemini_ans)); del _conversation_history[:-10]
                 for part in re.findall(r"\S+\s*", gemini_ans):
                     if is_cancelled():
                         return
@@ -713,7 +739,7 @@ def generate_ai_reply(command: str) -> str:
         if ai_provider in {"ollama", "auto"}:
             ollama_ans = _ask_ollama(prompt)
             if ollama_ans:
-                _conversation_history.append((prompt, ollama_ans))
+                _conversation_history.append((prompt, ollama_ans)); del _conversation_history[:-10]
                 return ollama_ans
             if ai_provider == "ollama":
                 return (
@@ -725,7 +751,7 @@ def generate_ai_reply(command: str) -> str:
         if ai_provider in {"gemini", "auto"} and not is_cancelled():
             gemini_ans = _ask_gemini(prompt)
             if gemini_ans:
-                _conversation_history.append((prompt, gemini_ans))
+                _conversation_history.append((prompt, gemini_ans)); del _conversation_history[:-10]
                 return gemini_ans
 
         if is_cancelled():
@@ -1270,19 +1296,6 @@ def processcommand(c: str, tz_name: str | None = None, tz_offset_min: int | None
     if command in {"clear memory", "forget conversation", "reset memory"}:
         clear_memory()
         speak("Conversation memory cleared, Sir.")
-        return False
-
-    # Screen Vision ("what's on my screen", "read my screen", "explain my screen")
-    if any(p in command for p in ("on my screen", "look at my screen", "read my screen", "explain my screen", "see my screen", "analyze my screen")):
-        ans = extras.analyze_screen(
-            raw,
-            ollama_url=OLLAMA_BASE_URL,
-            gemini_key=_get_api_key(),
-            genai_module=genai,
-            types_module=types,
-        )
-        if not is_cancelled():
-            speak(ans)
         return False
 
     # Clipboard tools

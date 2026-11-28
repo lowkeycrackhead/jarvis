@@ -81,8 +81,7 @@ def _is_direct_action_command(text: str) -> bool:
         return True
     keywords = (
         "stop the song", "stop music", "stop the music", "pause the song", "pause music",
-        "stop spotify", "pause spotify", "on my screen", "look at my screen", "read my screen",
-        "explain my screen", "see my screen", "analyze my screen",
+        "stop spotify", "pause spotify",
         "clipboard", "what did i copy", "what i copied",
         "timer", "screenshot", "capture screen",
         "battery", "system status", "pc status", "cpu usage", "ram usage",
@@ -213,10 +212,14 @@ def transcribe_audio():
         return jsonify(error="Invalid audio payload."), 400
 
     api_key = main._get_api_key()
-    if api_key and getattr(main, "genai", None) is not None and getattr(main, "types", None) is not None:
-        for model_name in ("gemini-2.5-flash-lite", "gemini-2.5-flash", "gemini-2.0-flash"):
+    if not api_key:
+        return jsonify(error="GEMINI_API_KEY is empty in environment. Add it in Vercel Settings -> Environment Variables and click Redeploy."), 503
+    if getattr(main, "genai", None) is None or getattr(main, "types", None) is None:
+        return jsonify(error="google-genai package is not installed on this server."), 503
+    last_err = ""
+    for client in main._build_clients(api_key):
+        for model_name in main.CANDIDATE_MODELS:
             try:
-                client = main.genai.Client(api_key=api_key)
                 part = main.types.Part.from_bytes(data=audio_bytes, mime_type=mime)
                 resp = client.models.generate_content(
                     model=model_name,
@@ -225,52 +228,28 @@ def transcribe_audio():
                 txt = (getattr(resp, "text", None) or "").strip().strip('"').strip("'")
                 return jsonify(text=txt)
             except Exception as err:
+                last_err = f"{model_name}: {str(err)[:180]}"
                 print(f"Transcribe warning ({model_name}): {err}")
-    return jsonify(error="Voice transcription requires GEMINI_API_KEY in Vercel Environment Variables."), 503
+    return jsonify(error=f"Gemini transcription failed ({last_err or 'unknown error'})."), 502
 
 
-@app.post("/api/vision")
-def vision_endpoint():
-    """Analyze a browser-captured screen snapshot (base64 JPEG) via Gemini Vision or local Ollama."""
-    data = request.get_json(silent=True) or {}
-    img_data = str(data.get("image") or "")
-    question = str(data.get("question") or "Briefly describe what is on my screen and help if there is an error or question.").strip()
-    if "," in img_data:
-        img_data = img_data.split(",", 1)[1]
-    if not img_data:
-        return jsonify(error="No screen image received."), 400
-    try:
-        jpeg_bytes = base64.b64decode(img_data)
-    except Exception:
-        return jsonify(error="Invalid image data."), 400
-
+@app.get("/api/test-gemini")
+def test_gemini():
     api_key = main._get_api_key()
-    reply = ""
-    if api_key and getattr(main, "genai", None) is not None and getattr(main, "types", None) is not None:
-        for model_name in ("gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-2.0-flash"):
+    if not api_key:
+        return jsonify(configured=False, ok=False, error="No GEMINI_API_KEY found in environment.")
+    prefix = api_key[:6] + "..." if len(api_key) >= 6 else "***"
+    last_err = ""
+    for client in main._build_clients(api_key):
+        for model_name in main.CANDIDATE_MODELS:
             try:
-                client = main.genai.Client(api_key=api_key)
-                part = main.types.Part.from_bytes(data=jpeg_bytes, mime_type="image/jpeg")
-                resp = client.models.generate_content(
-                    model=model_name,
-                    contents=[part, f"{extras.get_system_instruction()}\n\nUser asks about their screen: {question}"],
-                )
+                resp = client.models.generate_content(model=model_name, contents="Reply with just OK.")
                 txt = (getattr(resp, "text", None) or "").strip()
                 if txt:
-                    reply = txt
-                    break
+                    return jsonify(configured=True, key_prefix=prefix, ok=True, model=model_name, reply=txt)
             except Exception as err:
-                print(f"Cloud vision warning ({model_name}): {err}")
-
-    if not reply:
-        reply = (
-            "I captured your screen, Sir, but Gemini Vision couldn't respond. "
-            "Check that GEMINI_API_KEY is set in your Vercel Environment Variables."
-        )
-
-    extras.save_message("user", f"[Screen Vision] {question}", extras.get_persona())
-    extras.save_message("assistant", reply, extras.get_persona())
-    return jsonify(reply=reply)
+                last_err = f"{model_name}: {str(err)[:220]}"
+    return jsonify(configured=True, key_prefix=prefix, ok=False, error=last_err)
 
 
 @app.post("/api/stream")
@@ -431,6 +410,13 @@ def system_brightness():
     return jsonify(ok=ok, level=lvl)
 
 
+
+@app.post("/api/system/unload")
+def system_unload():
+    ok = main.unload_ollama_model()
+    return jsonify(ok=ok, message="Model unloaded & RAM freed, Sir." if ok else "Memory cleaned up, Sir.")
+
+
 @app.post("/api/system/action")
 def system_action():
     data = request.get_json(silent=True) or {}
@@ -491,5 +477,6 @@ def remove_timer(timer_id: str):
 
 
 if __name__ == "__main__":
-    threading.Timer(1.2, lambda: webbrowser.open("http://127.0.0.1:5000")).start()
+    if os.getenv("JARVIS_NO_AUTO_OPEN", "").strip() != "1":
+        threading.Timer(1.5, lambda: webbrowser.open("http://127.0.0.1:5000")).start()
     app.run(host="127.0.0.1", port=5000, threaded=True)
