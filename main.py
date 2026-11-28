@@ -39,8 +39,6 @@ except Exception:
     sr = None  # type: ignore[assignment]
 
 from dotenv import load_dotenv
-from google import genai
-from google.genai import types
 
 try:
     from gtts import gTTS
@@ -116,29 +114,14 @@ DEFAULT_MUSIC: dict[str, str] = {
     "headliner": "https://youtu.be/GE6w7DRyqcM",
 }
 
-# Fast Flash models prioritized for low-latency voice responses
-CANDIDATE_MODELS: list[str] = list(
-    dict.fromkeys(
-        m
-        for m in [
-            os.getenv("GEMINI_MODEL", "").strip(),
-            "gemini-2.5-flash-lite",
-            "gemini-2.5-flash",
-            "gemini-2.0-flash-lite",
-            "gemini-2.0-flash",
-        ]
-        if m
-    )
-)
-
 # Local Ollama configuration (defaults to llama3.2:3b, ideal for 16 GB RAM + Intel Arc)
 DEFAULT_OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "llama3.2:1b").strip() or "llama3.2:1b"
 OLLAMA_BASE_URL = os.getenv("OLLAMA_URL", "http://127.0.0.1:11434").rstrip("/")
 OLLAMA_KEEP_ALIVE = os.getenv("OLLAMA_KEEP_ALIVE", "60s").strip() or "60s"
 OLLAMA_NUM_CTX = int(os.getenv("OLLAMA_NUM_CTX", "768") or "768")
-# AI_PROVIDER: "auto" (Ollama local if running -> Gemini -> backup), "ollama", or "gemini"
-ai_provider: str = os.getenv("AI_PROVIDER", "gemini" if IS_CLOUD else "auto").strip().lower() or ("gemini" if IS_CLOUD else "auto")
-if ai_provider not in {"auto", "ollama", "gemini"}:
+# AI_PROVIDER: "auto" (Ollama local if running -> keyless Cloud AI), "ollama", or "cloud"
+ai_provider: str = os.getenv("AI_PROVIDER", "cloud" if IS_CLOUD else "auto").strip().lower() or ("cloud" if IS_CLOUD else "auto")
+if ai_provider not in {"auto", "ollama", "cloud"}:
     ai_provider = "auto"
 
 WAKE_WORD_PATTERN = re.compile(
@@ -151,9 +134,6 @@ spotify_playing: bool = False
 recognizer = sr.Recognizer() if sr is not None else None
 _mixer_initialized: bool = False
 _ai_lock = threading.Lock()
-_active_chat: Any = None
-_gemini_key_rejected: bool = False
-_gemini_checked_key: str = ""
 _resolved_ollama_model: str | None = None
 _ollama_last_probe: float = 0.0
 _conversation_history: list[tuple[str, str]] = []
@@ -166,7 +146,7 @@ def set_ai_provider(mode: str) -> str:
     """Switch active AI routing mode between 'auto', 'ollama', and 'gemini'."""
     global ai_provider
     clean = str(mode or "").strip().lower()
-    if clean in {"auto", "ollama", "gemini"}:
+    if clean in {"auto", "ollama", "cloud"}:
         ai_provider = clean
     return ai_provider
 
@@ -183,8 +163,6 @@ def get_ai_status() -> dict[str, Any]:
 
 def set_persona(mode: str) -> str:
     """Switch Jarvis persona between 'butler', 'coder', and 'tutor'."""
-    global _active_chat
-    _active_chat = None
     return extras.set_persona(mode)
 
 
@@ -263,57 +241,6 @@ def _ensure_mixer() -> bool:
 
 
 # Lazy mixer init: only initialized inside speak() when local audio is actually used
-
-
-_gemini_last_error: str = ""
-
-
-def get_gemini_last_error() -> str:
-    return _gemini_last_error
-
-
-def _get_api_key() -> str:
-    _load_env_files()
-    raw = os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY") or os.getenv("NEXT_PUBLIC_GEMINI_API_KEY") or os.getenv("gemini_api_key") or ""
-    clean = raw.strip().strip('"').strip("'")
-    if "put_your_" in clean.lower():
-        return ""
-    if clean:
-        os.environ["GEMINI_API_KEY"] = clean
-    return clean
-
-
-def _build_clients(api_key: str) -> list[Any]:
-    if not api_key:
-        return []
-    os.environ.pop("GOOGLE_API_KEY", None)
-    os.environ.pop("GOOGLE_GENAI_USE_VERTEXAI", None)
-    # Google AI Studio now issues AQ. authentication keys (as well as legacy AIza keys) — always use vertexai=False
-    try:
-        return [genai.Client(api_key=api_key)]
-    except Exception:
-        return []
-
-
-def _get_fast_config() -> Any:
-    """Build a low-latency GenerateContentConfig (short output, minimal thinking)."""
-    kwargs: dict[str, Any] = {
-        "system_instruction": SYSTEM_INSTRUCTION,
-        "max_output_tokens": 180,
-        "temperature": 0.4,
-    }
-    try:
-        if hasattr(types, "ThinkingConfig"):
-            kwargs["thinking_config"] = types.ThinkingConfig(thinking_budget=0)
-    except Exception:
-        pass
-    try:
-        return types.GenerateContentConfig(**kwargs)
-    except Exception:
-        return types.GenerateContentConfig(
-            system_instruction=extras.get_system_instruction(),
-            max_output_tokens=180,
-        )
 
 
 def _probe_ollama_model(force: bool = False) -> str | None:
@@ -473,16 +400,6 @@ def stream_ai_reply(command: str):
                     f"Ollama is not running or '{DEFAULT_OLLAMA_MODEL}' is not pulled yet, Sir. "
                     f"Run 'ollama pull {DEFAULT_OLLAMA_MODEL}' and start Ollama."
                 )
-                return
-
-        if ai_provider in {"gemini", "auto"} and not is_cancelled():
-            gemini_ans = _ask_gemini(prompt)
-            if gemini_ans:
-                _conversation_history.append((prompt, gemini_ans)); del _conversation_history[:-10]
-                for part in re.findall(r"\S+\s*", gemini_ans):
-                    if is_cancelled():
-                        return
-                    yield part
                 return
 
         if is_cancelled():
@@ -667,52 +584,6 @@ def _fallback_ai_answer(prompt: str) -> str:
     return "I am online and ready to assist you, Sir."
 
 
-def _ask_gemini(prompt: str) -> str | None:
-    global _active_chat, _gemini_key_rejected, _gemini_checked_key, _gemini_last_error
-
-    if _active_chat is not None:
-        try:
-            resp = _active_chat.send_message(prompt)
-            reply = str(resp.text or "").strip()
-            if reply:
-                return reply
-        except Exception:
-            _active_chat = None
-
-    api_key = _get_api_key()
-    if api_key != _gemini_checked_key:
-        _gemini_checked_key = api_key
-        _gemini_key_rejected = False
-
-    if api_key and not _gemini_key_rejected:
-        config = _get_fast_config()
-        auth_failed_all = True
-        for cand_client in _build_clients(api_key):
-            if is_cancelled():
-                return ""
-            for model_name in CANDIDATE_MODELS:
-                if is_cancelled():
-                    return ""
-                try:
-                    chat_session = cand_client.chats.create(model=model_name, config=config)
-                    resp = chat_session.send_message(prompt)
-                    reply = str(resp.text or "").strip()
-                    if reply:
-                        _active_chat = chat_session
-                        return reply
-                except Exception as err:
-                    err_s = str(err)
-                    _gemini_last_error = f"{model_name}: {err_s[:180]}"
-                    print(f"Gemini warning ({model_name}): {err_s[:180]}")
-                    if any(code in err_s for code in ("401", "UNAUTHENTICATED", "403")):
-                        break
-                    auth_failed_all = False
-                    continue
-        if auth_failed_all:
-            _gemini_key_rejected = True
-    return None
-
-
 def generate_ai_reply(command: str) -> str:
     prompt = str(command).strip()
     if not prompt:
@@ -741,13 +612,6 @@ def generate_ai_reply(command: str) -> str:
                     f"Ollama is not running or '{DEFAULT_OLLAMA_MODEL}' is not pulled yet, Sir. "
                     f"Run 'ollama pull {DEFAULT_OLLAMA_MODEL}' and start Ollama."
                 )
-
-        # 2. Try Gemini cloud API
-        if ai_provider in {"gemini", "auto"} and not is_cancelled():
-            gemini_ans = _ask_gemini(prompt)
-            if gemini_ans:
-                _conversation_history.append((prompt, gemini_ans)); del _conversation_history[:-10]
-                return gemini_ans
 
         if is_cancelled():
             return ""
@@ -1236,9 +1100,9 @@ def processcommand(c: str, tz_name: str | None = None, tz_offset_min: int | None
         set_ai_provider("ollama")
         speak(f"Switched to local Ollama using {DEFAULT_OLLAMA_MODEL}, Sir.")
         return False
-    if command in {"use gemini", "switch to gemini", "gemini mode"}:
-        set_ai_provider("gemini")
-        speak("Switched to Gemini cloud mode, Sir.")
+    if command in {"use cloud", "switch to cloud", "cloud mode"}:
+        set_ai_provider("cloud")
+        speak("Switched to free cloud AI mode, Sir.")
         return False
     if command in {"use auto", "auto ai", "auto mode"}:
         set_ai_provider("auto")

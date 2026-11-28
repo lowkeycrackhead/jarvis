@@ -1,5 +1,4 @@
 flask
-google-genai
 python-dotenv
 SpeechRecognition; sys_platform == "win32"
 PyAudio; sys_platform == "win32"

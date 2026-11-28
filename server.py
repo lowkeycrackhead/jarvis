@@ -60,7 +60,7 @@ def _is_direct_action_command(text: str) -> bool:
         "stop", "exit", "quit", "shutdown", "shut down",
         "thank you", "thanks", "thank you jarvis", "thanks jarvis",
         "use ollama", "switch to ollama", "ollama mode",
-        "use gemini", "switch to gemini", "gemini mode",
+        "use cloud", "switch to cloud", "cloud mode",
         "use auto", "auto ai", "auto mode",
         "coder mode", "coding mode", "switch to coder", "be a coder",
         "tutor mode", "study mode", "switch to tutor", "study tutor",
@@ -115,8 +115,6 @@ def health():
         persona=ai.get("persona", "butler"),
         cloud=bool(getattr(main, "IS_CLOUD", False)),
         supabase_ready=extras.is_supabase_connected(),
-        gemini_configured=bool(main._get_api_key()),
-        gemini_error=main.get_gemini_last_error(),
     )
 
 
@@ -192,64 +190,6 @@ def _cloud_web_url(text: str) -> tuple[str | None, str | None]:
     return None, None
 
 
-
-
-@app.post("/api/transcribe")
-def transcribe_audio():
-    """Transcribe a browser-recorded audio clip (for Brave/Firefox/Safari where Web Speech API is unavailable)."""
-    data = request.get_json(silent=True) or {}
-    raw = str(data.get("audio") or "")
-    mime = str(data.get("mime") or "audio/webm").split(";")[0].strip() or "audio/webm"
-    if "," in raw:
-        hdr, raw = raw.split(",", 1)
-        if hdr.startswith("data:") and ";" in hdr:
-            mime = hdr[5:].split(";", 1)[0] or mime
-    if not raw:
-        return jsonify(error="No audio received."), 400
-    try:
-        audio_bytes = base64.b64decode(raw)
-    except Exception:
-        return jsonify(error="Invalid audio payload."), 400
-
-    api_key = main._get_api_key()
-    if not api_key:
-        return jsonify(error="GEMINI_API_KEY is empty in environment. Add it in Vercel Settings -> Environment Variables and click Redeploy."), 503
-    if getattr(main, "genai", None) is None or getattr(main, "types", None) is None:
-        return jsonify(error="google-genai package is not installed on this server."), 503
-    last_err = ""
-    for client in main._build_clients(api_key):
-        for model_name in main.CANDIDATE_MODELS:
-            try:
-                part = main.types.Part.from_bytes(data=audio_bytes, mime_type=mime)
-                resp = client.models.generate_content(
-                    model=model_name,
-                    contents=[part, "Transcribe this short spoken voice command verbatim. Output ONLY the exact spoken words with no quotes or extra text. If silent or unintelligible, return empty string."],
-                )
-                txt = (getattr(resp, "text", None) or "").strip().strip('"').strip("'")
-                return jsonify(text=txt)
-            except Exception as err:
-                last_err = f"{model_name}: {str(err)[:180]}"
-                print(f"Transcribe warning ({model_name}): {err}")
-    return jsonify(error=f"Gemini transcription failed ({last_err or 'unknown error'})."), 502
-
-
-@app.get("/api/test-gemini")
-def test_gemini():
-    api_key = main._get_api_key()
-    if not api_key:
-        return jsonify(configured=False, ok=False, error="No GEMINI_API_KEY found in environment.")
-    prefix = api_key[:6] + "..." if len(api_key) >= 6 else "***"
-    last_err = ""
-    for client in main._build_clients(api_key):
-        for model_name in main.CANDIDATE_MODELS:
-            try:
-                resp = client.models.generate_content(model=model_name, contents="Reply with just OK.")
-                txt = (getattr(resp, "text", None) or "").strip()
-                if txt:
-                    return jsonify(configured=True, key_prefix=prefix, ok=True, model=model_name, reply=txt)
-            except Exception as err:
-                last_err = f"{model_name}: {str(err)[:220]}"
-    return jsonify(configured=True, key_prefix=prefix, ok=False, error=last_err)
 
 
 @app.post("/api/stream")

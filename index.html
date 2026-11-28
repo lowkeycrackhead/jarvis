@@ -687,7 +687,7 @@ input[type="range"] { flex: 1; accent-color: var(--blue); height: 28px; cursor: 
       <span>HUD Panel</span>
       <span class="badge-count" id="timerBadge">0</span>
     </button>
-    <button class="ghost" id="aiMode" type="button" title="Switch between Auto (Ollama -> Gemini), Ollama Local, and Gemini Cloud">AI: Auto</button>
+    <button class="ghost" id="aiMode" type="button" title="Switch between Auto (Ollama -> Cloud), Ollama Local, and Cloud AI">AI: Auto</button>
     <button class="ghost" id="micMode" type="button">Mic: browser</button>
     <button class="ghost" id="mute" type="button">Sound on</button>
     <button class="ghost" id="clear" type="button">Clear</button>
@@ -1670,8 +1670,61 @@ input[type="range"] { flex: 1; accent-color: var(--blue); height: 28px; cursor: 
     stopMicVisualizer(); idle(); statusEl.textContent = 'Using this computer’s microphone.'; serverLoop();
   }
 
-  /* --- Universal MediaRecorder Voice Fallback (works in Brave, Firefox, Safari) --- */
+  /* --- Universal In-Browser Whisper AI Voice Fallback (100% Free, Zero API Key, Works in Brave/Firefox/Safari) --- */
   var useMediaFallback = false, mediaRec = null, mediaChunks = [], mediaRecStream = null, mediaStopTimer = null;
+  var whisperPipe = null, whisperLoading = null;
+
+  function loadWhisper(){
+    if(whisperPipe) return Promise.resolve(whisperPipe);
+    if(whisperLoading) return whisperLoading;
+    setState('thinking', 'Loading on-device Whisper voice model (~40 MB, one-time)…');
+    showToast('Downloading Whisper voice AI (cached once)…');
+    whisperLoading = import('https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.5.1/dist/transformers.min.js')
+      .then(function(mod){
+        return mod.pipeline('automatic-speech-recognition', 'Xenova/whisper-tiny.en', {
+          progress_callback: function(info){
+            if(info && info.status === 'progress' && typeof info.progress === 'number'){
+              statusEl.textContent = 'Loading Whisper voice AI: ' + Math.round(info.progress) + '% (one-time)';
+            }
+          }
+        });
+      })
+      .then(function(pipe){
+        whisperPipe = pipe;
+        whisperLoading = null;
+        return pipe;
+      })
+      .catch(function(err){
+        whisperLoading = null;
+        throw err;
+      });
+    return whisperLoading;
+  }
+
+  function decodeBlobTo16kFloat32(blob){
+    return blob.arrayBuffer().then(function(buf){
+      var AC = window.AudioContext || window.webkitAudioContext;
+      var ctx = new AC({ sampleRate: 16000 });
+      return ctx.decodeAudioData(buf).then(function(audioBuf){
+        var ch0 = audioBuf.getChannelData(0);
+        if(audioBuf.sampleRate === 16000){
+          try { ctx.close(); } catch(_){}
+          return new Float32Array(ch0);
+        }
+        var targetLen = Math.max(1, Math.round(ch0.length * 16000 / audioBuf.sampleRate));
+        var off = new OfflineAudioContext(1, targetLen, 16000);
+        var src = off.createBufferSource();
+        src.buffer = audioBuf;
+        src.connect(off.destination);
+        src.start(0);
+        return off.startRendering().then(function(rendered){
+          try { ctx.close(); } catch(_){}
+          return new Float32Array(rendered.getChannelData(0));
+        });
+      });
+    });
+  }
+
   function stopMediaRec(){
     clearTimeout(mediaStopTimer);
     if(mediaRec && mediaRec.state !== 'inactive'){
@@ -1691,7 +1744,7 @@ input[type="range"] { flex: 1; accent-color: var(--blue); height: 28px; cursor: 
       listening = true; awaiting = true;
       startMicVisualizer();
       micBtn.classList.add('on');
-      setState('awake', 'Recording… tap core again to send');
+      setState('awake', 'Recording (Whisper)… tap core again to send');
       sfxWake();
       mediaRec.ondataavailable = function(ev){ if(ev.data && ev.data.size > 0) mediaChunks.push(ev.data); };
       mediaRec.onstop = function(){
@@ -1703,26 +1756,21 @@ input[type="range"] { flex: 1; accent-color: var(--blue); height: 28px; cursor: 
         var blob = new Blob(mediaChunks, { type: mediaRec.mimeType || 'audio/webm' });
         mediaRec = null; mediaChunks = [];
         if(blob.size < 400){ idle(); return; }
-        setState('thinking', 'Transcribing voice…');
-        var reader = new FileReader();
-        reader.onloadend = function(){
-          fetch('/api/transcribe', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ audio: reader.result, mime: blob.type || 'audio/webm' })
+        setState('thinking', 'Transcribing locally with Whisper AI…');
+        Promise.all([loadWhisper(), decodeBlobTo16kFloat32(blob)])
+          .then(function(res){
+            var pipe = res[0], pcm = res[1];
+            return pipe(pcm);
           })
-            .then(function(r){ return r.json().then(function(d){ if(!r.ok) throw new Error(d.error || 'Transcribe failed'); return d; }); })
-            .then(function(d){
-              var txt = (d.text || '').trim();
-              if(txt){ showHeard(txt, true); send(txt); }
-              else { showToast('Didn’t catch that—try again'); idle(); }
-            })
-            .catch(function(err){
-              showToast(err && err.message ? err.message : 'Voice transcription error');
-              idle();
-            });
-        };
-        reader.readAsDataURL(blob);
+          .then(function(out){
+            var txt = (out && out.text ? out.text : '').replace(/\[[^\]]*\]/g, '').trim();
+            if(txt){ showHeard(txt, true); send(txt); }
+            else { showToast('Didn’t catch that—try again'); idle(); }
+          })
+          .catch(function(err){
+            showToast('Whisper error: ' + (err && err.message ? err.message : 'try again'));
+            idle();
+          });
       };
       mediaRec.start();
       mediaStopTimer = setTimeout(stopMediaRec, 9000);
@@ -1985,20 +2033,20 @@ input[type="range"] { flex: 1; accent-color: var(--blue); height: 28px; cursor: 
       if(d && d.persona) updatePersonaUI(d.persona);
     }); }).catch(function(){ setConn(false); });
   }
-  var aiModes = ['auto', 'ollama', 'gemini'], aiModeIdx = 0, detectedOllamaModel = '';
+  var aiModes = ['auto', 'ollama', 'cloud'], aiModeIdx = 0, detectedOllamaModel = '';
   function updateAiBtn(p, model, ready){
     if(model) detectedOllamaModel = model;
     if(isCloud){
-      $('aiMode').textContent = 'AI: Gemini 2.5';
+      $('aiMode').textContent = 'AI: Cloud';
       $('aiMode').classList.add('active-pill');
-      $('aiMode').title = 'Running on Google Gemini 2.5 Cloud';
+      $('aiMode').title = 'Running on keyless Cloud AI';
       aiModeIdx = 2;
       return;
     }
     var mLabel = detectedOllamaModel ? (' (' + detectedOllamaModel + ')') : '';
     var label = p === 'ollama' ? ('AI: Ollama' + mLabel)
-      : p === 'gemini' ? 'AI: Gemini 2.5'
-      : ('AI: Auto' + (ready ? (' · ' + (detectedOllamaModel || 'Ollama')) : ' · Gemini 2.5'));
+      : p === 'cloud' ? 'AI: Cloud'
+      : ('AI: Auto' + (ready ? (' · ' + (detectedOllamaModel || 'Ollama')) : ' · Cloud'));
     $('aiMode').textContent = label;
     $('aiMode').classList.toggle('active-pill', p === 'ollama' || ready);
     var i = aiModes.indexOf(p);
@@ -2007,7 +2055,7 @@ input[type="range"] { flex: 1; accent-color: var(--blue); height: 28px; cursor: 
   $('aiMode').addEventListener('click', function(){
     sfxTap();
     if(isCloud){
-      showToast('Cloud mode uses Gemini 2.5');
+      showToast('Cloud mode runs keyless AI');
       this.blur();
       return;
     }
