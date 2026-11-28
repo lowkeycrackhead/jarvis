@@ -1725,8 +1725,14 @@ input[type="range"] { flex: 1; accent-color: var(--blue); height: 28px; cursor: 
     });
   }
 
-  function stopMediaRec(){
+  var vadInterval = null, mediaCancelled = false;
+  function clearVad(){
+    clearInterval(vadInterval); vadInterval = null;
     clearTimeout(mediaStopTimer);
+  }
+  function stopMediaRec(cancel){
+    mediaCancelled = !!cancel;
+    clearVad();
     if(mediaRec && mediaRec.state !== 'inactive'){
       try { mediaRec.stop(); } catch(_){}
     }
@@ -1736,26 +1742,73 @@ input[type="range"] { flex: 1; accent-color: var(--blue); height: 28px; cursor: 
       setState('idle', 'Microphone recording is not supported in this browser.');
       return;
     }
+    mediaCancelled = false;
     navigator.mediaDevices.getUserMedia({ audio: true }).then(function(stream){
       mediaRecStream = stream;
       mediaChunks = [];
       var mime = MediaRecorder.isTypeSupported('audio/webm') ? 'audio/webm' : (MediaRecorder.isTypeSupported('audio/mp4') ? 'audio/mp4' : '');
       mediaRec = mime ? new MediaRecorder(stream, { mimeType: mime }) : new MediaRecorder(stream);
       listening = true; awaiting = true;
-      startMicVisualizer();
       micBtn.classList.add('on');
-      setState('awake', 'Recording (Whisper)… tap core again to send');
+      setState('awake', 'Listening (auto-sends when you pause)…');
       sfxWake();
+
+      /* Live Voice Activity Detection (auto-stops 1.25s after you finish speaking) */
+      var vadCtx = null, vadAnalyser = null, vadBuf = null;
+      try {
+        var AC = window.AudioContext || window.webkitAudioContext;
+        if(AC){
+          vadCtx = new AC();
+          if(vadCtx.state === 'suspended') vadCtx.resume();
+          var vSrc = vadCtx.createMediaStreamSource(stream);
+          vadAnalyser = vadCtx.createAnalyser();
+          vadAnalyser.fftSize = 512;
+          vSrc.connect(vadAnalyser);
+          vadBuf = new Uint8Array(vadAnalyser.fftSize);
+          analyser = vadAnalyser;
+          freqData = new Uint8Array(vadAnalyser.frequencyBinCount);
+        }
+      } catch(_){}
+
+      var heardSpeech = false, silenceStart = 0, recStart = Date.now();
+      clearVad();
+      vadInterval = setInterval(function(){
+        if(!vadAnalyser || !vadBuf || !mediaRec || mediaRec.state !== 'recording') return;
+        vadAnalyser.getByteTimeDomainData(vadBuf);
+        var sumSq = 0;
+        for(var i = 0; i < vadBuf.length; i++){
+          var v = (vadBuf[i] - 128) / 128;
+          sumSq += v * v;
+        }
+        var rms = Math.sqrt(sumSq / vadBuf.length);
+        var now = Date.now();
+        if(rms > 0.022){
+          if(!heardSpeech){
+            heardSpeech = true;
+            setState('awake', 'Hearing you… (auto-sends when you finish)');
+          }
+          silenceStart = 0;
+        } else if(heardSpeech){
+          if(!silenceStart) silenceStart = now;
+          else if(now - silenceStart > 1250){
+            stopMediaRec(false);
+          }
+        } else if(now - recStart > 8000){
+          stopMediaRec(true);
+        }
+      }, 80);
+
       mediaRec.ondataavailable = function(ev){ if(ev.data && ev.data.size > 0) mediaChunks.push(ev.data); };
       mediaRec.onstop = function(){
-        clearTimeout(mediaStopTimer);
+        clearVad();
         listening = false; awaiting = false;
         micBtn.classList.remove('on');
         try { stream.getTracks().forEach(function(t){ t.stop(); }); } catch(_){}
-        stopMicVisualizer();
-        var blob = new Blob(mediaChunks, { type: mediaRec.mimeType || 'audio/webm' });
+        if(vadCtx){ try { vadCtx.close(); } catch(_){} vadCtx = null; }
+        analyser = null; freqData = null;
+        var blob = new Blob(mediaChunks, { type: mediaRec ? (mediaRec.mimeType || 'audio/webm') : 'audio/webm' });
         mediaRec = null; mediaChunks = [];
-        if(blob.size < 400){ idle(); return; }
+        if(mediaCancelled || !heardSpeech || blob.size < 400){ idle(); return; }
         setState('thinking', 'Transcribing locally with Whisper AI…');
         Promise.all([loadWhisper(), decodeBlobTo16kFloat32(blob)])
           .then(function(res){
@@ -1773,7 +1826,7 @@ input[type="range"] { flex: 1; accent-color: var(--blue); height: 28px; cursor: 
           });
       };
       mediaRec.start();
-      mediaStopTimer = setTimeout(stopMediaRec, 9000);
+      mediaStopTimer = setTimeout(function(){ stopMediaRec(false); }, 15000);
     }).catch(function(){
       listening = false; awaiting = false; idle();
       statusEl.textContent = 'Microphone blocked. Allow mic permission in Brave’s address bar.';
@@ -2004,6 +2057,10 @@ input[type="range"] { flex: 1; accent-color: var(--blue); height: 28px; cursor: 
         if(drawerOpen) fetchSystem();
         return say(finalReply).then(function(){
           if(finalMeta.shutdown){ awaiting = false; showToast('Jarvis deactivated — say "Jarvis" to wake'); idle(); }
+          if(/(?:^|\b)(?:play\s+.+|open\s+spotify)/i.test(text) && listening){
+            stopListening();
+            showToast('Mic paused for full-volume music');
+          }
         });
       })
       .catch(function(err){
