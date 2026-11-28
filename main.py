@@ -288,18 +288,11 @@ def _build_clients(api_key: str) -> list[Any]:
         return []
     os.environ.pop("GOOGLE_API_KEY", None)
     os.environ.pop("GOOGLE_GENAI_USE_VERTEXAI", None)
-    # AIza... keys belong strictly to Google AI Studio (vertexai=False); AQ. keys use Vertex AI
-    modes = (True,) if api_key.startswith("AQ.") else (False,)
-    clients: list[Any] = []
-    for use_vertex in modes:
-        try:
-            if use_vertex:
-                clients.append(genai.Client(vertexai=True, api_key=api_key))
-            else:
-                clients.append(genai.Client(api_key=api_key))
-        except Exception:
-            continue
-    return clients
+    # Google AI Studio now issues AQ. authentication keys (as well as legacy AIza keys) — always use vertexai=False
+    try:
+        return [genai.Client(api_key=api_key)]
+    except Exception:
+        return []
 
 
 def _get_fast_config() -> Any:
