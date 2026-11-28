@@ -9,8 +9,8 @@ It runs in **two complete modes** from the exact same codebase:
 
 > **Browser Recommendation for Web Mode:** When using J.A.R.V.I.S. through the web (either on Vercel or locally via `server.py`), **Google Chrome works best**. Chrome provides instant native Web Speech API recognition, continuous hands-free `"Jarvis"` wake-word detection, smooth fluid animations, and reliable Web Speech synthesis. Microsoft Edge also works great. On **Brave, Firefox, and Safari** (where Google's Web Speech servers are blocked or unavailable), Jarvis automatically switches to **100% local In-Browser Whisper AI** (`Xenova/whisper-tiny.en` via [Transformers.js](https://www.jsdelivr.com/package/npm/@huggingface/transformers)) with **automatic silence detection**—no API keys and no `401`/`403` errors.
 
-- **Live Web App:** [jarvis-sepia-omega-42.vercel.app](https://www.google.com/search?q=https%3A%2F%2Fwww.google.com%2Furl%3Fsa%3DE%26source%3Dgmail%26q%3Dhttps%3A%2F%2Fjarvis-sepia-omega-42.vercel.app)
-- **GitHub Repository:** [lowkeycrackhead/jarvis](https://www.google.com/search?q=https://github.com/lowkeycrackhead/jarvis)
+- **Live Web App:** [jarvis-sepia-omega-42.vercel.app](https://jarvis-sepia-omega-42.vercel.app)
+- **GitHub Repository:** [lowkeycrackhead/jarvis](https://github.com/lowkeycrackhead/jarvis)
 
 ---
 
@@ -41,7 +41,7 @@ It runs in **two complete modes** from the exact same codebase:
 
 ### How to Use the Live Website
 
-1. Open **[jarvis-sepia-omega-42.vercel.app](https://www.google.com/search?q=https%3A%2F%2Fwww.google.com%2Furl%3Fsa%3DE%26source%3Dgmail%26q%3Dhttps%3A%2F%2Fjarvis-sepia-omega-42.vercel.app)** — **Google Chrome works best** for instant hands-free voice control.
+1. Open **[jarvis-sepia-omega-42.vercel.app](https://jarvis-sepia-omega-42.vercel.app)** — **Google Chrome works best** for instant hands-free voice control.
 2. **Start Talking:**
    - **On Chrome / Edge:** Tap the glowing blue-and-white glass orb once, then say **"Jarvis"**. Jarvis switches to continuous active mode and answers follow-up questions without repeating the wake word until you say **"stop"**, **"quit"**, **"exit"**, **"shutdown"**, **"thank you"**, or **"thanks"**.
    - **On Brave / Firefox / Safari:** Tap the orb once and speak naturally. On first use, Jarvis downloads the compact **Whisper AI** model (~40 MB, cached permanently in your browser). Automatic silence detection stops recording **1.25 seconds after you finish speaking**, transcribes locally inside your browser, and sends the command—no second tap needed.

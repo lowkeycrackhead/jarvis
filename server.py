@@ -416,7 +416,87 @@ def remove_timer(timer_id: str):
     return jsonify(timers=extras.list_timers())
 
 
+
+# --- Proactive Startup Briefing, Spotify Now Playing, Global Hotkey & Neural Voice (Edge-TTS) ---
+@app.get("/api/briefing")
+def startup_briefing():
+    tz_name = request.args.get("tz") or None
+    tz_offset = request.args.get("tz_offset")
+    main.set_request_city(request.headers.get("x-vercel-ip-city", ""))
+    now = main._now_for_user(tz_name=tz_name, tz_offset_min=int(tz_offset) if tz_offset is not None and str(tz_offset).lstrip("-").isdigit() else None)
+    hr = now.hour
+    greet = "Good morning" if hr < 12 else ("Good afternoon" if hr < 17 else "Good evening")
+    time_str = now.strftime("%I:%M %p").lstrip("0")
+    date_str = now.strftime("%A, %B %d")
+
+    weather = main._weather_fallback("weather today") or ""
+    weather_short = weather.replace("The weather right now is ", "").replace("The weather ", "").replace(", Sir.", "").strip()
+
+    notes = extras.list_notes()
+    timers = extras.list_timers()
+    parts = [f"{greet}, Sir. It is {time_str} on {date_str}."]
+    if weather_short:
+        parts.append(f"Weather: {weather_short}.")
+    if not getattr(main, "IS_CLOUD", False):
+        st = extras.get_system_stats()
+        if st.get("battery_pct") is not None:
+            plug = "charging" if st.get("battery_plugged") else "on battery"
+            parts.append(f"Battery is at {st['battery_pct']}% ({plug}).")
+    if notes or timers:
+        parts.append(f"You have {len(notes)} saved note{'s' if len(notes) != 1 else ''} and {len(timers)} active timer{'s' if len(timers) != 1 else ''}.")
+
+    return jsonify(
+        greeting=greet,
+        time=time_str,
+        date=date_str,
+        weather=weather_short,
+        notes_count=len(notes),
+        timers_count=len(timers),
+        summary=" ".join(parts),
+    )
+
+
+@app.get("/api/media")
+def media_status():
+    if getattr(main, "IS_CLOUD", False):
+        return jsonify(running=False, playing=False, track="", artist="")
+    return jsonify(**extras.get_spotify_now_playing())
+
+
+@app.post("/api/media/control")
+def media_control():
+    act = (request.get_json(silent=True) or {}).get("action", "playpause")
+    ok = extras.control_media(act)
+    return jsonify(ok=ok, action=act)
+
+
+@app.get("/api/hotkey/poll")
+def hotkey_poll():
+    return jsonify(**extras.get_hotkey_state())
+
+
+@app.post("/api/voice")
+def set_neural_voice():
+    vid = (request.get_json(silent=True) or {}).get("voice", "")
+    updated = extras.set_voice(vid)
+    return jsonify(voice=updated, label=extras.NEURAL_VOICES.get(updated, updated))
+
+
+@app.post("/api/tts")
+def neural_tts():
+    data = request.get_json(silent=True) or {}
+    text = str(data.get("text") or "").strip()
+    voice = str(data.get("voice") or "").strip() or None
+    if not text:
+        return jsonify(error="Empty text"), 400
+    audio = extras.synthesize_neural_tts(text, voice=voice)
+    if not audio:
+        return jsonify(error="Edge-TTS not installed. Run: py -3.12 -m pip install edge-tts"), 503
+    return Response(audio, mimetype="audio/mpeg", headers={"Cache-Control": "no-store"})
+
+
 if __name__ == "__main__":
+    extras.start_global_hotkey_listener()
     if os.getenv("JARVIS_NO_AUTO_OPEN", "").strip() != "1":
         threading.Timer(1.5, lambda: webbrowser.open("http://127.0.0.1:5000")).start()
     app.run(host="127.0.0.1", port=5000, threaded=True)

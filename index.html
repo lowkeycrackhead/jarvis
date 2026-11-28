@@ -660,6 +660,71 @@ input[type="range"] { flex: 1; accent-color: var(--blue); height: 28px; cursor: 
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; }
 }
+
+/* Live Spotify Now Playing Mini-Widget */
+.island-wrap { gap: 8px; flex-wrap: wrap; }
+.now-playing {
+  display: none;
+  align-items: center;
+  gap: 8px;
+  height: 34px;
+  padding: 0 8px 0 12px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.86);
+  border: 1px solid rgba(0, 122, 255, 0.28);
+  box-shadow: var(--shadow-sm);
+  backdrop-filter: blur(18px);
+  font-size: 12px;
+  color: var(--text);
+  max-width: min(360px, 92vw);
+}
+.now-playing.show { display: inline-flex; animation: fadeUp 0.22s ease; }
+.np-dot {
+  width: 7px; height: 7px; border-radius: 50%; flex: none;
+  background: #1db954; box-shadow: 0 0 8px rgba(29, 185, 84, 0.7);
+  animation: pulse 1.4s ease-in-out infinite;
+}
+.np-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; max-width: 210px; }
+.np-ctrls { display: inline-flex; align-items: center; gap: 3px; flex: none; }
+.np-btn {
+  width: 24px; height: 24px; border-radius: 999px; border: 0;
+  background: rgba(0, 122, 255, 0.10); color: var(--blue-deep);
+  display: inline-flex; align-items: center; justify-content: center; font-size: 11px; padding: 0;
+}
+.np-btn:hover { background: var(--blue); color: #fff; }
+
+/* Smart Startup Briefing Card */
+.briefing-card {
+  display: none;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  max-width: 620px;
+  margin: 0 auto 14px;
+  padding: 11px 15px;
+  border-radius: 16px;
+  background: rgba(255, 255, 255, 0.82);
+  border: 1px solid rgba(0, 122, 255, 0.22);
+  backdrop-filter: blur(18px);
+  box-shadow: var(--shadow-sm);
+  text-align: left;
+}
+.briefing-card.show { display: flex; animation: fadeUp 0.25s ease; }
+.briefing-txt { font-size: 13px; color: var(--text); line-height: 1.45; }
+.briefing-txt b { color: var(--blue-deep); }
+.briefing-btn {
+  flex: none;
+  padding: 6px 12px;
+  min-height: 32px;
+  border-radius: 999px;
+  border: 0;
+  background: linear-gradient(var(--grad-ang), hsl(var(--hue2), 96%, 52%), hsl(var(--hue), 95%, 48%));
+  color: #fff;
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
 </style>
 </head>
 <body>
@@ -700,6 +765,15 @@ input[type="range"] { flex: 1; accent-color: var(--blue); height: 28px; cursor: 
     <span class="island-txt" id="islandTxt">J.A.R.V.I.S · Ready</span>
     <span class="island-meta" id="islandMeta">⌘K</span>
   </button>
+  <div class="now-playing" id="nowPlaying" aria-label="Spotify Now Playing">
+    <span class="np-dot" aria-hidden="true"></span>
+    <span class="np-text" id="npText">Spotify</span>
+    <span class="np-ctrls">
+      <button class="np-btn" type="button" data-media="prev" title="Previous track" aria-label="Previous track">⏮</button>
+      <button class="np-btn" type="button" data-media="playpause" title="Play / Pause" aria-label="Play or pause">⏯</button>
+      <button class="np-btn" type="button" data-media="next" title="Next track" aria-label="Next track">⏭</button>
+    </span>
+  </div>
 </div>
 
 <section class="stage">
@@ -777,6 +851,25 @@ input[type="range"] { flex: 1; accent-color: var(--blue); height: 28px; cursor: 
         <button type="button" data-persona="butler" class="active">Butler</button>
         <button type="button" data-persona="coder">Coder</button>
         <button type="button" data-persona="tutor">Study Tutor</button>
+      </div>
+    </div>
+
+    <!-- Natural Neural Voice (Edge-TTS) & Proactive Alerts -->
+    <div class="card">
+      <div class="card-title"><span>Natural Voice &amp; Alerts</span><span id="hotkeyTag" style="color:var(--blue-deep);font-family:var(--font-mono);">Alt+Space</span></div>
+      <div style="margin-bottom:9px;">
+        <select id="voiceSelect" aria-label="Select Neural Voice" style="width:100%;min-height:36px;padding:6px 10px;border-radius:11px;border:1px solid var(--border);background:#f3f7ff;color:var(--text);font:inherit;font-size:12.5px;font-weight:500;">
+          <option value="en-GB-RyanNeural">Jarvis — British Male (Neural)</option>
+          <option value="en-IN-PrabhatNeural">Prabhat — Indian Male (Neural)</option>
+          <option value="en-US-GuyNeural">Guy — US Male (Neural)</option>
+          <option value="en-GB-SoniaNeural">Sonia — British Female (Neural)</option>
+        </select>
+      </div>
+      <div class="act-grid">
+        <button class="act-btn" id="neuralToggle" type="button">Voice: Neural</button>
+        <button class="act-btn" id="neuralDemo" type="button">Demo Voice</button>
+        <button class="act-btn" id="alertsToggle" type="button">PC Alerts: On</button>
+        <button class="act-btn" id="briefingNow" type="button">Daily Briefing</button>
       </div>
     </div>
 
@@ -864,6 +957,10 @@ input[type="range"] { flex: 1; accent-color: var(--blue); height: 28px; cursor: 
 <template id="emptyTpl">
   <div class="empty" id="empty">
     <h2>At your service, Sir.</h2>
+    <div class="briefing-card" id="briefingCard">
+      <div class="briefing-txt" id="briefingTxt">Loading your live briefing…</div>
+      <button class="briefing-btn" id="briefingSpeak" type="button">Speak</button>
+    </div>
     <p>Tap or hold the voice-reactive core, open the HUD Panel for live PC gauges, timers &amp; notes, or tap any quick command below.</p>
     <div class="sug">
       <button type="button" data-send="how is the weather today"><b>Live Weather</b><span>Checks live Celsius weather conditions</span></button>
@@ -1497,7 +1594,7 @@ input[type="range"] { flex: 1; accent-color: var(--blue); height: 28px; cursor: 
     if(!busy && !speaking) return;
     sfxCancel(); energyBoost = 1.2;
     if(currentAbort){ try { currentAbort.abort(); } catch(_){} currentAbort = null; }
-    if('speechSynthesis' in window){ try { speechSynthesis.cancel(); } catch(_){} }
+    stopCurrentAudio(); if('speechSynthesis' in window){ try { speechSynthesis.cancel(); } catch(_){} }
     sayId++; speaking = false; busy = false;
     stopTimer();
     fetch('/api/stop', { method: 'POST' }).catch(function(){});
@@ -1523,25 +1620,61 @@ input[type="range"] { flex: 1; accent-color: var(--blue); height: 28px; cursor: 
   });
   taskBanner.addEventListener('pointercancel', function(){ swipingBanner = false; taskBanner.style.transform = ''; taskBanner.style.opacity = ''; });
 
-  /* Speaking */
+  /* Speaking (Natural Neural Voice via Edge-TTS when local, auto-fallback to browser SpeechSynthesis) */
+  var useNeuralVoice = true, currentAudio = null;
+  try { if(localStorage.getItem('jarvis-neural-voice') === 'off') useNeuralVoice = false; } catch(_){}
+
+  function stopCurrentAudio(){
+    if(currentAudio){
+      try { currentAudio.pause(); currentAudio.src = ''; } catch(_){}
+      currentAudio = null;
+    }
+  }
+
   function say(text){
     return new Promise(function(done){
-      if(muted || !('speechSynthesis' in window) || !text){ done(); return; }
+      if(muted || !text){ done(); return; }
       var id = ++sayId, finished = false, guard;
       function end(){
         if(finished) return;
         finished = true; clearTimeout(guard);
+        stopCurrentAudio();
         if(id === sayId){ speaking = false; stopTimer(); resumeRec(); idle(); }
         done();
       }
-      try {
-        if(speechSynthesis.speaking || speechSynthesis.pending) speechSynthesis.cancel();
-        var u = new SpeechSynthesisUtterance(text);
-        u.lang = 'en-GB'; u.rate = 1.04; u.onend = end; u.onerror = end;
-        speaking = true; pauseRec(); startTimer('Speaking response…'); updateStopControls(); setState('speaking', 'Speaking…');
-        guard = setTimeout(end, Math.max(4000, text.length * 95));
-        speechSynthesis.speak(u);
-      } catch(_){ end(); }
+      function speakBrowser(){
+        if(!('speechSynthesis' in window)){ end(); return; }
+        try {
+          if(speechSynthesis.speaking || speechSynthesis.pending) speechSynthesis.cancel();
+          var u = new SpeechSynthesisUtterance(text);
+          u.lang = 'en-GB'; u.rate = 1.04; u.onend = end; u.onerror = end;
+          speaking = true; pauseRec(); startTimer('Speaking response…'); updateStopControls(); setState('speaking', 'Speaking…');
+          guard = setTimeout(end, Math.max(4000, text.length * 95));
+          speechSynthesis.speak(u);
+        } catch(_){ end(); }
+      }
+      if(useNeuralVoice && !isCloud){
+        speaking = true; pauseRec(); startTimer('Speaking (Neural)…'); updateStopControls(); setState('speaking', 'Speaking…');
+        guard = setTimeout(end, Math.max(6000, text.length * 110));
+        fetch('/api/tts', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ text: text, voice: ($('voiceSelect') ? $('voiceSelect').value : 'en-GB-RyanNeural') })
+        })
+          .then(function(r){ if(!r.ok) throw new Error('tts_unavailable'); return r.blob(); })
+          .then(function(blob){
+            if(finished || id !== sayId) return;
+            var url = URL.createObjectURL(blob);
+            var aud = new Audio(url);
+            currentAudio = aud;
+            aud.onended = function(){ URL.revokeObjectURL(url); end(); };
+            aud.onerror = function(){ URL.revokeObjectURL(url); speakBrowser(); };
+            aud.play().catch(function(){ URL.revokeObjectURL(url); speakBrowser(); });
+          })
+          .catch(function(){ if(!finished && id === sayId) speakBrowser(); });
+        return;
+      }
+      speakBrowser();
     });
   }
 
@@ -1665,6 +1798,169 @@ input[type="range"] { flex: 1; accent-color: var(--blue); height: 28px; cursor: 
       target.style.setProperty('--my', (e.clientY - r.top).toFixed(0) + 'px');
     }
   }, { passive: true });
+
+
+  /* --- Startup Briefing, Proactive PC Alerts, Live Now Playing, Global Hotkey & Neural Voice Demo --- */
+  var proactiveAlerts = true;
+  try { if(localStorage.getItem('jarvis-pc-alerts') === 'off') proactiveAlerts = false; } catch(_){}
+  var lastBriefingText = '', lastHotkeySeq = -1;
+  var alertCooldowns = { lowBat: 0, fullBat: 0, highCpu: 0, highRam: 0 };
+
+  function updateVoiceAndAlertButtons(){
+    var nb = $('neuralToggle'), ab = $('alertsToggle');
+    if(nb) nb.textContent = useNeuralVoice ? 'Voice: Neural' : 'Voice: Browser';
+    if(ab) ab.textContent = proactiveAlerts ? 'PC Alerts: On' : 'PC Alerts: Off';
+  }
+
+  var voiceSel = $('voiceSelect');
+  try {
+    var savedV = localStorage.getItem('jarvis-voice-id');
+    if(voiceSel && savedV) voiceSel.value = savedV;
+  } catch(_){}
+  if(voiceSel){
+    voiceSel.addEventListener('change', function(){
+      sfxTap();
+      var v = this.value;
+      try { localStorage.setItem('jarvis-voice-id', v); } catch(_){}
+      fetch('/api/voice', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ voice: v }) }).catch(function(){});
+      showToast('Neural voice updated');
+    });
+  }
+
+  updateVoiceAndAlertButtons();
+
+  if($('neuralToggle')){
+    $('neuralToggle').addEventListener('click', function(){
+      sfxTap();
+      useNeuralVoice = !useNeuralVoice;
+      try { localStorage.setItem('jarvis-neural-voice', useNeuralVoice ? 'on' : 'off'); } catch(_){}
+      updateVoiceAndAlertButtons();
+      showToast(useNeuralVoice ? 'Natural Neural Voice (Edge-TTS) enabled' : 'Switched to Browser Voice');
+    });
+  }
+  if($('neuralDemo')){
+    $('neuralDemo').addEventListener('click', function(){
+      sfxTap();
+      var prev = useNeuralVoice;
+      useNeuralVoice = true;
+      showToast('Playing Neural Voice demo (en-GB-RyanNeural)…');
+      say('Good evening, Sir. All J.A.R.V.I.S. systems are online and operating at peak efficiency.').then(function(){
+        useNeuralVoice = prev;
+      });
+    });
+  }
+  if($('alertsToggle')){
+    $('alertsToggle').addEventListener('click', function(){
+      sfxTap();
+      proactiveAlerts = !proactiveAlerts;
+      try { localStorage.setItem('jarvis-pc-alerts', proactiveAlerts ? 'on' : 'off'); } catch(_){}
+      updateVoiceAndAlertButtons();
+      showToast(proactiveAlerts ? 'Proactive PC Alerts enabled' : 'Proactive PC Alerts muted');
+    });
+  }
+
+  function loadBriefing(speakNow){
+    var tz = (Intl && Intl.DateTimeFormat ? Intl.DateTimeFormat().resolvedOptions().timeZone : '');
+    var off = new Date().getTimezoneOffset();
+    fetch('/api/briefing?tz=' + encodeURIComponent(tz) + '&tz_offset=' + encodeURIComponent(off))
+      .then(function(r){ return r.ok ? r.json() : null; })
+      .then(function(d){
+        if(!d || !d.summary) return;
+        lastBriefingText = d.summary;
+        var card = $('briefingCard'), txt = $('briefingTxt');
+        if(card && txt){
+          txt.innerHTML = '<b>' + escapeHtml(d.greeting) + ', Sir · ' + escapeHtml(d.time) + '</b><br>' + escapeHtml(d.summary.replace(d.greeting + ', Sir. ', ''));
+          card.classList.add('show');
+        }
+        if(speakNow) say(d.summary);
+      })
+      .catch(function(){});
+  }
+  if($('briefingNow')){
+    $('briefingNow').addEventListener('click', function(){
+      sfxTap(); setDrawer(false);
+      if(lastBriefingText){ addMsg('jarvis', lastBriefingText); say(lastBriefingText); }
+      else { loadBriefing(true); }
+    });
+  }
+  log.addEventListener('click', function(e){
+    if(e.target && e.target.id === 'briefingSpeak' && lastBriefingText){
+      sfxTap(); say(lastBriefingText);
+    }
+  });
+
+  /* Live Spotify Now Playing Mini-Widget */
+  var npEl = $('nowPlaying'), npText = $('npText');
+  function pollMedia(){
+    if(isCloud || document.hidden) return;
+    fetch('/api/media').then(function(r){ return r.ok ? r.json() : null; }).then(function(d){
+      if(!d || !npEl) return;
+      if(d.playing && d.track){
+        npText.textContent = d.track + (d.artist ? (' · ' + d.artist) : '');
+        npEl.classList.add('show');
+      } else {
+        npEl.classList.remove('show');
+      }
+    }).catch(function(){});
+  }
+  if(npEl){
+    npEl.addEventListener('click', function(e){
+      var b = e.target.closest('button[data-media]');
+      if(!b) return;
+      sfxTap();
+      fetch('/api/media/control', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: b.dataset.media })
+      }).then(function(){ setTimeout(pollMedia, 450); }).catch(function(){});
+    });
+  }
+
+  /* Proactive PC Health Alerts (Battery / CPU / RAM with 10-min cooldowns) */
+  function checkProactiveAlerts(){
+    if(isCloud || !proactiveAlerts || document.hidden) return;
+    fetch('/api/system').then(function(r){ return r.ok ? r.json() : null; }).then(function(d){
+      if(!d) return;
+      var now = Date.now(), CD = 600000;
+      if(d.battery_pct != null && d.battery_pct <= 20 && d.battery_plugged === false && now - alertCooldowns.lowBat > CD){
+        alertCooldowns.lowBat = now;
+        var m1 = 'Heads up, Sir—battery is down to ' + d.battery_pct + ' percent. You may want to plug in.';
+        showToast('Low Battery: ' + d.battery_pct + '%');
+        if(!busy && !speaking) say(m1);
+      } else if(d.battery_pct != null && d.battery_pct >= 100 && d.battery_plugged === true && now - alertCooldowns.fullBat > CD){
+        alertCooldowns.fullBat = now;
+        showToast('Battery 100% charged');
+        if(!busy && !speaking) say('Sir, your battery is fully charged.');
+      } else if(d.cpu != null && d.cpu >= 90 && now - alertCooldowns.highCpu > CD){
+        alertCooldowns.highCpu = now;
+        showToast('High CPU load: ' + d.cpu + '%');
+      } else if(d.ram_pct != null && d.ram_pct >= 88 && now - alertCooldowns.highRam > CD){
+        alertCooldowns.highRam = now;
+        showToast('High RAM usage: ' + d.ram_pct + '% — tap Free RAM in HUD Panel');
+      }
+    }).catch(function(){});
+  }
+
+  /* Global Windows Hotkey Poller (Alt+Space / Ctrl+Alt+J) */
+  function pollHotkey(){
+    if(isCloud) return;
+    fetch('/api/hotkey/poll').then(function(r){ return r.ok ? r.json() : null; }).then(function(d){
+      if(!d) return;
+      if(d.hotkey && $('hotkeyTag')) $('hotkeyTag').textContent = d.hotkey;
+      if(lastHotkeySeq === -1){ lastHotkeySeq = d.seq; return; }
+      if(d.seq > lastHotkeySeq){
+        lastHotkeySeq = d.seq;
+        energyBoost = 1.5;
+        showToast('Summoned via ' + (d.hotkey || 'Hotkey'));
+        talkNow();
+      }
+    }).catch(function(){});
+  }
+
+  setTimeout(function(){ loadBriefing(false); pollMedia(); pollHotkey(); }, 900);
+  setInterval(pollMedia, 5000);
+  setInterval(checkProactiveAlerts, 20000);
+  setInterval(pollHotkey, 1200);
 
   updateMicLabel(); try { rec && rec.stop(); } catch(_){}
     stopMicVisualizer(); idle(); statusEl.textContent = 'Using this computer’s microphone.'; serverLoop();

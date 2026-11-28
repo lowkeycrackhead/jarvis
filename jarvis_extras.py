@@ -594,3 +594,239 @@ def analyze_screen(
         "Screen captured, Sir, but no vision model is active. "
         "Add a GEMINI_API_KEY in .env or run 'ollama pull gemma3:4b' for local screen vision."
     )
+
+
+# --- Spotify Live "Now Playing" Reader & Media Controls (Windows, zero API keys) ---
+def get_spotify_now_playing() -> dict[str, Any]:
+    """Read the currently playing track from Spotify's Windows title bar ('Artist - Song')."""
+    result: dict[str, Any] = {"running": False, "playing": False, "track": "", "artist": "", "title": ""}
+    if os.name != "nt":
+        return result
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        pids: set[int] = set()
+        if psutil is not None:
+            for proc in psutil.process_iter(["pid", "name"]):
+                if (proc.info.get("name") or "").lower() == "spotify.exe":
+                    pids.add(int(proc.info["pid"]))
+        if not pids:
+            return result
+        result["running"] = True
+
+        user32 = ctypes.WinDLL("user32", use_last_error=True)
+        user32.IsWindowVisible.argtypes = [wintypes.HWND]
+        user32.IsWindowVisible.restype = wintypes.BOOL
+        user32.GetWindowTextLengthW.argtypes = [wintypes.HWND]
+        user32.GetWindowTextLengthW.restype = ctypes.c_int
+        user32.GetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+        user32.GetWindowTextW.restype = ctypes.c_int
+        user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
+        user32.GetWindowThreadProcessId.restype = wintypes.DWORD
+
+        titles: list[str] = []
+
+        @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+        def _cb(hwnd, _lp):
+            pid = wintypes.DWORD(0)
+            user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+            if pid.value in pids:
+                n = user32.GetWindowTextLengthW(hwnd)
+                if n > 0:
+                    buf = ctypes.create_unicode_buffer(n + 1)
+                    user32.GetWindowTextW(hwnd, buf, n + 1)
+                    t = buf.value.strip()
+                    if t and t.lower() not in {"default ime", "msctfime ui", "anglehiddenwindow"}:
+                        titles.append(t)
+            return True
+
+        user32.EnumWindows(_cb, 0)
+        for t in titles:
+            if " - " in t:
+                artist, track = t.split(" - ", 1)
+                result["playing"] = True
+                result["artist"] = artist.strip()
+                result["track"] = track.strip()
+                result["title"] = t
+                return result
+        if titles:
+            result["title"] = titles[0]
+    except Exception:
+        pass
+    return result
+
+
+def control_media(action: str) -> bool:
+    """Trigger Windows media keys: playpause, nexttrack, prevtrack."""
+    act = str(action or "").strip().lower()
+    mapping = {
+        "playpause": "playpause",
+        "toggle": "playpause",
+        "pause": "playpause",
+        "play": "playpause",
+        "next": "nexttrack",
+        "nexttrack": "nexttrack",
+        "prev": "prevtrack",
+        "previous": "prevtrack",
+        "prevtrack": "prevtrack",
+    }
+    key = mapping.get(act)
+    if not key or pyautogui is None:
+        return False
+    try:
+        pyautogui.press(key)
+        return True
+    except Exception:
+        return False
+
+
+# --- Native Windows Global Hotkey (Alt+Space or Ctrl+Alt+J) ---
+_hotkey_counter: int = 0
+_hotkey_label: str = ""
+_hotkey_started: bool = False
+
+
+def get_hotkey_state() -> dict[str, Any]:
+    return {"seq": _hotkey_counter, "hotkey": _hotkey_label or "Alt+Space"}
+
+
+def _bring_jarvis_browser_to_front() -> None:
+    """Bring the browser window running J.A.R.V.I.S. to the foreground on Windows."""
+    if os.name != "nt":
+        return
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        user32 = ctypes.WinDLL("user32", use_last_error=True)
+        user32.GetWindowTextLengthW.argtypes = [wintypes.HWND]
+        user32.GetWindowTextLengthW.restype = ctypes.c_int
+        user32.GetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+        user32.GetWindowTextW.restype = ctypes.c_int
+        user32.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
+        user32.ShowWindow.restype = wintypes.BOOL
+        user32.SetForegroundWindow.argtypes = [wintypes.HWND]
+        user32.SetForegroundWindow.restype = wintypes.BOOL
+        user32.IsIconic.argtypes = [wintypes.HWND]
+        user32.IsIconic.restype = wintypes.BOOL
+
+        target_hwnd = 0
+
+        @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+        def _cb(hwnd, _lp):
+            nonlocal target_hwnd
+            n = user32.GetWindowTextLengthW(hwnd)
+            if n > 0:
+                buf = ctypes.create_unicode_buffer(n + 1)
+                user32.GetWindowTextW(hwnd, buf, n + 1)
+                if "J.A.R.V.I.S" in buf.value:
+                    target_hwnd = int(hwnd)
+                    return False
+            return True
+
+        user32.EnumWindows(_cb, 0)
+        if target_hwnd:
+            if user32.IsIconic(target_hwnd):
+                user32.ShowWindow(target_hwnd, 9)
+            user32.SetForegroundWindow(target_hwnd)
+    except Exception:
+        pass
+
+
+def start_global_hotkey_listener() -> None:
+    """Register global Windows hotkey (tries Alt+Space, falls back to Ctrl+Alt+J) in a background daemon thread."""
+    global _hotkey_started
+    if _hotkey_started or os.name != "nt":
+        return
+    _hotkey_started = True
+
+    def _run():
+        global _hotkey_counter, _hotkey_label
+        try:
+            import ctypes
+            from ctypes import wintypes
+
+            user32 = ctypes.WinDLL("user32", use_last_error=True)
+            MOD_ALT = 0x0001
+            MOD_CONTROL = 0x0002
+            MOD_NOREPEAT = 0x4000
+            VK_SPACE = 0x20
+            VK_J = 0x4A
+            WM_HOTKEY = 0x0312
+
+            # Try Alt+Space first; if reserved by OS/another app, register Ctrl+Alt+J
+            if user32.RegisterHotKey(None, 1, MOD_ALT | MOD_NOREPEAT, VK_SPACE):
+                _hotkey_label = "Alt+Space"
+            elif user32.RegisterHotKey(None, 1, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, VK_J):
+                _hotkey_label = "Ctrl+Alt+J"
+            else:
+                return
+
+            print(f"[J.A.R.V.I.S.] Global hotkey active: {_hotkey_label}")
+            msg = wintypes.MSG()
+            while user32.GetMessageW(ctypes.byref(msg), None, 0, 0) != 0:
+                if msg.message == WM_HOTKEY and msg.wParam == 1:
+                    _hotkey_counter += 1
+                    _bring_jarvis_browser_to_front()
+        except Exception as err:
+            print(f"Global hotkey listener note: {err}")
+
+    threading.Thread(target=_run, daemon=True).start()
+
+
+# --- Natural Neural Voice (Edge-TTS, en-GB-RyanNeural) ---
+DEFAULT_NEURAL_VOICE = os.getenv("JARVIS_VOICE", "en-GB-RyanNeural").strip() or "en-GB-RyanNeural"
+_active_neural_voice: str = DEFAULT_NEURAL_VOICE
+
+NEURAL_VOICES: dict[str, str] = {
+    "en-GB-RyanNeural": "Jarvis (British Male)",
+    "en-IN-PrabhatNeural": "Indian Male",
+    "en-US-GuyNeural": "US Male",
+    "en-GB-SoniaNeural": "British Female",
+}
+
+
+def get_voice() -> str:
+    return _active_neural_voice
+
+
+def set_voice(voice_id: str) -> str:
+    global _active_neural_voice
+    clean = str(voice_id or "").strip()
+    if clean in NEURAL_VOICES:
+        _active_neural_voice = clean
+    return _active_neural_voice
+
+
+def synthesize_neural_tts(text: str, voice: str | None = None) -> bytes | None:
+    """Generate realistic neural MP3 audio via edge-tts (returns MP3 bytes or None if unavailable)."""
+    clean = re.sub(r"[*_#~>`]+", " ", str(text or "")).strip()
+    if not clean:
+        return None
+    try:
+        import asyncio
+        import edge_tts  # type: ignore[import-not-found]
+    except Exception:
+        return None
+
+    chosen_voice = (voice or _active_neural_voice or DEFAULT_NEURAL_VOICE).strip() or "en-GB-RyanNeural"
+
+    async def _gen() -> bytes:
+        comm = edge_tts.Communicate(clean[:600], chosen_voice, rate="+4%")
+        chunks: list[bytes] = []
+        async for chunk in comm.stream():
+            if chunk.get("type") == "audio" and chunk.get("data"):
+                chunks.append(chunk["data"])
+        return b"".join(chunks)
+
+    try:
+        loop = asyncio.new_event_loop()
+        try:
+            data = loop.run_until_complete(_gen())
+            return data if data else None
+        finally:
+            loop.close()
+    except Exception as err:
+        print(f"Edge-TTS warning: {err}")
+        return None

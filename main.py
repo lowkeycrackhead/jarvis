@@ -417,14 +417,22 @@ def speak(text: str) -> None:
     clean = re.sub(r"\s+", " ", clean).strip()
     if not clean:
         return
-    if not _ensure_mixer() or mixer is None or gTTS is None:
+    if not _ensure_mixer() or mixer is None:
         print(f"Jarvis: {clean}")
         return
     temp_path: str | None = None
     try:
         fd, temp_path = tempfile.mkstemp(prefix="jarvis_response_", suffix=".mp3", dir=BASE_DIR)
         os.close(fd)
-        gTTS(text=clean, lang="en", slow=False).save(temp_path)
+        neural_mp3 = extras.synthesize_neural_tts(clean)
+        if neural_mp3:
+            with open(temp_path, "wb") as fh:
+                fh.write(neural_mp3)
+        elif gTTS is not None:
+            gTTS(text=clean, lang="en", slow=False).save(temp_path)
+        else:
+            print(f"Jarvis: {clean}")
+            return
         if is_cancelled():
             return
         mixer.music.load(temp_path)
