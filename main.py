@@ -288,8 +288,10 @@ def _build_clients(api_key: str) -> list[Any]:
         return []
     os.environ.pop("GOOGLE_API_KEY", None)
     os.environ.pop("GOOGLE_GENAI_USE_VERTEXAI", None)
+    # AIza... keys belong strictly to Google AI Studio (vertexai=False); AQ. keys use Vertex AI
+    modes = (True,) if api_key.startswith("AQ.") else (False,)
     clients: list[Any] = []
-    for use_vertex in (False, True):
+    for use_vertex in modes:
         try:
             if use_vertex:
                 clients.append(genai.Client(vertexai=True, api_key=api_key))
