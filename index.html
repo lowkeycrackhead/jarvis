@@ -726,6 +726,110 @@ input[type="range"] { flex: 1; accent-color: var(--blue); height: 28px; cursor: 
   white-space: nowrap;
 }
 
+/* Screen Vision Staging Bar, Popover Menu & Message Previews */
+.dock { position: relative; }
+.vision-preview {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  max-width: 800px;
+  margin: 0 auto 8px;
+  padding: 8px 10px;
+  border-radius: 18px;
+  background: rgba(255, 255, 255, 0.90);
+  border: 1px solid rgba(0, 122, 255, 0.28);
+  backdrop-filter: blur(22px) saturate(180%);
+  box-shadow: var(--shadow-sm);
+  animation: fadeUp 0.18s ease;
+}
+.vision-preview[hidden] { display: none; }
+.vision-preview-left { display: flex; align-items: center; gap: 10px; min-width: 0; flex: 1; }
+.vision-thumb {
+  width: 56px; height: 38px; border-radius: 9px; object-fit: cover; flex: none;
+  border: 1px solid rgba(15, 58, 128, 0.14); background: #e6f0ff;
+}
+.vision-meta { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.vision-label { font-size: 12px; font-weight: 600; color: var(--blue-deep); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.vision-prompts { display: flex; flex-wrap: wrap; gap: 5px; }
+.vision-pill {
+  font-size: 11px; font-weight: 500; padding: 2px 9px; min-height: 24px;
+  border-radius: 999px; border: 1px solid var(--border);
+  background: #f3f7ff; color: var(--text);
+}
+.vision-pill:hover { background: var(--blue); border-color: var(--blue); color: #ffffff; }
+.vision-clear {
+  flex: none; min-width: 30px; min-height: 30px; border-radius: 999px;
+  border: 1px solid var(--border); background: #ffffff; color: var(--muted);
+  font-size: 15px; line-height: 1;
+}
+.vision-clear:hover { background: var(--danger); border-color: var(--danger); color: #ffffff; }
+
+.vision-menu {
+  margin: 0;
+  padding: 6px;
+  width: min(270px, 88vw);
+  border-radius: 18px;
+  border: 1px solid rgba(0, 122, 255, 0.24);
+  background: rgba(255, 255, 255, 0.95);
+  backdrop-filter: blur(26px) saturate(180%);
+  box-shadow: var(--shadow-lg);
+  color: var(--text);
+  position: fixed;
+  inset: auto;
+  z-index: 65;
+}
+.vision-menu:not(:popover-open):not(.open) { display: none; }
+@supports not selector(:popover-open) {
+  .vision-menu:not(.open) { display: none; }
+}
+.vision-menu-item {
+  width: 100%;
+  text-align: left;
+  border: 0;
+  background: transparent;
+  border-radius: 12px;
+  padding: 9px 11px;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.vision-menu-item:hover, .vision-menu-item:focus-visible { background: rgba(0, 122, 255, 0.10); color: var(--blue-deep); }
+.vision-menu-item b { font-size: 13px; font-weight: 600; }
+.vision-menu-item span { font-size: 11.5px; color: var(--muted); }
+.vision-menu-tip {
+  margin: 4px 6px 2px;
+  padding-top: 6px;
+  border-top: 1px solid var(--border);
+  font-size: 11px;
+  color: var(--dim);
+}
+.msg-img {
+  display: block;
+  width: auto;
+  max-width: min(240px, 100%);
+  max-height: 150px;
+  object-fit: cover;
+  border-radius: 12px;
+  border: 1px solid rgba(255, 255, 255, 0.35);
+  margin-bottom: 4px;
+}
+.vision-tag {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  border: 1px solid rgba(0, 122, 255, 0.22);
+  background: rgba(0, 122, 255, 0.08);
+  color: var(--blue-deep);
+  display: inline-flex;
+  align-items: center;
+}
+.bar.drop-active {
+  border-color: var(--blue);
+  box-shadow: 0 0 0 5px rgba(0, 122, 255, 0.24), var(--shadow-lg);
+}
+
 </style>
 </head>
 <body>
@@ -808,6 +912,7 @@ input[type="range"] { flex: 1; accent-color: var(--blue); height: 28px; cursor: 
 <section class="log" id="log" aria-live="polite"></section>
 
 <nav class="quick-strip" id="quickStrip" aria-label="Quick touch commands">
+  <button class="qchip accent" type="button" data-vision="auto"><i></i>Screen Vision</button>
   <button class="qchip accent" type="button" data-send="summarize my clipboard"><i></i>Clipboard</button>
   <button class="qchip" type="button" data-send="system status"><i></i>PC Status</button>
   <button class="qchip" type="button" data-send="open spotify"><i></i>Spotify</button>
@@ -822,11 +927,44 @@ input[type="range"] { flex: 1; accent-color: var(--blue); height: 28px; cursor: 
 </nav>
 
 <footer class="dock">
+  <div class="vision-preview" id="visionPreview" hidden>
+    <div class="vision-preview-left">
+      <img class="vision-thumb" id="visionThumb" src="" alt="Staged screen capture preview" width="56" height="38">
+      <div class="vision-meta">
+        <span class="vision-label" id="visionLabel">Screen ready for inspection</span>
+        <div class="vision-prompts" role="group" aria-label="Quick screen questions">
+          <button class="vision-pill" type="button" data-vprompt="Briefly describe what is on this screen.">Explain</button>
+          <button class="vision-pill" type="button" data-vprompt="Find any error on this screen and tell me how to fix it.">Debug error</button>
+          <button class="vision-pill" type="button" data-vprompt="Summarize the key points visible here.">Summarize</button>
+        </div>
+      </div>
+    </div>
+    <button class="vision-clear" id="visionClearBtn" type="button" aria-label="Remove attached image" title="Remove attached image">×</button>
+  </div>
+  <div class="vision-menu" id="visionMenu" popover="auto" role="menu" aria-label="Screen Vision options">
+    <button class="vision-menu-item" id="visDesktopBtn" type="button" role="menuitem">
+      <b>Inspect Desktop Screen</b>
+      <span>Capture your Windows desktop and explain it</span>
+    </button>
+    <button class="vision-menu-item" id="visPickBtn" type="button" role="menuitem">
+      <b>Share Window or Tab</b>
+      <span>Pick any app window, screen, or browser tab</span>
+    </button>
+    <button class="vision-menu-item" id="visUploadBtn" type="button" role="menuitem">
+      <b>Upload Image File</b>
+      <span>Choose a screenshot, diagram, or photo</span>
+    </button>
+    <div class="vision-menu-tip">Tip: Paste (Ctrl+V) or drop an image anywhere</div>
+  </div>
+  <input type="file" id="visionFileInput" accept="image/*" hidden>
   <form class="bar" id="form" autocomplete="off">
     <button class="icon" id="micBtn" type="button" aria-label="Tap to toggle voice or hold to talk" title="Tap to toggle voice · Hold to talk">
       <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg>
     </button>
-    <input id="text" type="text" placeholder="Ask Jarvis anything (live streaming) or issue a command… (↑/↓ history)" aria-label="Command input">
+    <button class="icon" id="visionBtn" type="button" aria-label="Screen Vision or attach image" aria-haspopup="menu" aria-expanded="false" aria-controls="visionMenu" title="Screen Vision · Inspect screen, share window, or paste image">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12s3.8-6.5 10-6.5S22 12 22 12s-3.8 6.5-10 6.5S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/></svg>
+    </button>
+    <input id="text" type="text" placeholder="Ask Jarvis anything, or paste/share screen… (↑/↓ history)" aria-label="Command input">
     <button class="stop-inline" id="stopInline" type="button" aria-label="Stop current task">
       <svg viewBox="0 0 16 16" aria-hidden="true"><rect x="3" y="3" width="10" height="10" rx="2"/></svg>
       <span>Stop</span>
@@ -910,6 +1048,8 @@ input[type="range"] { flex: 1; accent-color: var(--blue); height: 28px; cursor: 
         <span class="slider-val" id="brVal">75%</span>
       </div>
       <div class="act-grid" style="margin-top:12px;">
+        <button class="act-btn" type="button" data-vision="desktop">Ask About Screen</button>
+        <button class="act-btn" type="button" data-vision="pick">Share Window</button>
         <button class="act-btn" type="button" data-send="open spotify">Open Spotify</button>
         <button class="act-btn" type="button" data-send="summarize my clipboard">Summarize Clip</button>
         <button class="act-btn" type="button" data-sysact="screenshot">Screenshot</button>
@@ -964,6 +1104,8 @@ input[type="range"] { flex: 1; accent-color: var(--blue); height: 28px; cursor: 
     </div>
     <p>Tap or hold the voice-reactive core, open the HUD Panel for live PC gauges, timers &amp; notes, or tap any quick command below.</p>
     <div class="sug">
+      <button type="button" data-vision="auto"><b>Screen Vision</b><span>Inspect your screen, window, or pasted image</span></button>
+      <button type="button" data-vision="pick"><b>Share Window / Tab</b><span>Pick any app window for live visual help</span></button>
       <button type="button" data-send="how is the weather today"><b>Live Weather</b><span>Checks live Celsius weather conditions</span></button>
       <button type="button" data-send="open spotify"><b>Open Spotify</b><span>Launches your Spotify desktop app</span></button>
       <button type="button" data-send="system status"><b>Live PC Status</b><span>Checks CPU, RAM, and battery level</span></button>
@@ -1414,6 +1556,7 @@ input[type="range"] { flex: 1; accent-color: var(--blue); height: 28px; cursor: 
 
   hudDrawer.addEventListener('click', function(e){
     var b = e.target.closest('button'); if(!b) return;
+    if(b.hasAttribute('data-vision')){ sfxTap(); setDrawer(false); triggerVision(b.dataset.vision); return; }
     if(b.hasAttribute('data-send')){ sfxTap(); setDrawer(false); send(b.dataset.send); return; }
     if(b.hasAttribute('data-sysact')){
       sfxTap();
@@ -1567,13 +1710,22 @@ input[type="range"] { flex: 1; accent-color: var(--blue); height: 28px; cursor: 
       }
     };
   }
-  function addMsg(who, text){
+  function addMsg(who, text, imageUrl){
     var e = $('empty'); if(e) e.remove();
     document.body.classList.add('has-msgs');
     var d = document.createElement('div');
     d.className = 'msg ' + who;
     if(who === 'you'){
       var uWrap = document.createElement('div'); uWrap.className = 'msg-body';
+      if(imageUrl){
+        var uImg = document.createElement('img');
+        uImg.className = 'msg-img';
+        uImg.src = imageUrl;
+        uImg.alt = 'Attached screen capture';
+        uImg.width = 220;
+        uImg.height = 138;
+        uWrap.appendChild(uImg);
+      }
       var up = document.createElement('div'); up.textContent = text;
       uWrap.appendChild(up);
       var uActs = document.createElement('div'); uActs.className = 'msg-actions';
@@ -2023,24 +2175,254 @@ input[type="range"] { flex: 1; accent-color: var(--blue); height: 28px; cursor: 
     } catch(_){}
   }
 
-  function send(text){
+  /* --- Screen Vision (Desktop Capture, Window/Tab Share, Upload & Ctrl+V Paste) --- */
+  var pendingImage = null;
+  var visionBtn = $('visionBtn'), visionMenu = $('visionMenu'), visionPreview = $('visionPreview');
+  var visionThumb = $('visionThumb'), visionLabel = $('visionLabel'), visionFileInput = $('visionFileInput');
+  var supportsPopover = Boolean(visionMenu && typeof visionMenu.showPopover === 'function');
+
+  function updateSendBtn(){
+    go.disabled = !(input.value.trim() || pendingImage);
+  }
+  function stageVisionImage(dataUrl, label){
+    if(!dataUrl) return;
+    pendingImage = dataUrl;
+    if(visionThumb) visionThumb.src = dataUrl;
+    if(visionLabel) visionLabel.textContent = label || 'Image ready for Jarvis Vision';
+    if(visionPreview) visionPreview.hidden = false;
+    if(visionBtn) visionBtn.classList.add('on');
+    updateSendBtn();
+    showToast('Image ready — ask Jarvis about it');
+    input.focus();
+  }
+  function clearVisionImage(){
+    pendingImage = null;
+    if(visionThumb) visionThumb.removeAttribute('src');
+    if(visionPreview) visionPreview.hidden = true;
+    if(visionBtn) visionBtn.classList.remove('on');
+    updateSendBtn();
+  }
+  function resizeImageSource(srcEl, srcW, srcH, maxDim){
+    var scale = Math.min(1, (maxDim || 1280) / Math.max(srcW || 1, srcH || 1));
+    var w = Math.max(1, Math.round((srcW || 1) * scale));
+    var h = Math.max(1, Math.round((srcH || 1) * scale));
+    var c = document.createElement('canvas');
+    c.width = w; c.height = h;
+    var cx = c.getContext('2d');
+    cx.drawImage(srcEl, 0, 0, w, h);
+    return c.toDataURL('image/jpeg', 0.84);
+  }
+  function readImageFile(file, sourceLabel){
+    if(!file || !file.type || !file.type.startsWith('image/')) return;
+    var reader = new FileReader();
+    reader.onload = function(){
+      var img = new Image();
+      img.onload = function(){
+        try {
+          stageVisionImage(resizeImageSource(img, img.naturalWidth, img.naturalHeight, 1280), sourceLabel || file.name || 'Attached image');
+        } catch(_){
+          stageVisionImage(reader.result, sourceLabel || file.name || 'Attached image');
+        }
+      };
+      img.onerror = function(){ showToast('Could not read that image'); };
+      img.src = reader.result;
+    };
+    reader.readAsDataURL(file);
+  }
+  function captureBrowserScreen(autoPrompt){
+    if(!navigator.mediaDevices || typeof navigator.mediaDevices.getDisplayMedia !== 'function'){
+      showToast('Screen picker unavailable here — upload or paste an image');
+      if(visionFileInput) visionFileInput.click();
+      return;
+    }
+    navigator.mediaDevices.getDisplayMedia({ video: { cursor: 'always' }, audio: false })
+      .then(function(stream){
+        var video = document.createElement('video');
+        video.muted = true;
+        video.playsInline = true;
+        video.srcObject = stream;
+        return new Promise(function(resolve, reject){
+          var done = false;
+          function stopStream(){
+            try { stream.getTracks().forEach(function(t){ t.stop(); }); } catch(_){}
+            video.srcObject = null;
+          }
+          video.onloadedmetadata = function(){
+            video.play().then(function(){
+              requestAnimationFrame(function(){
+                setTimeout(function(){
+                  if(done) return; done = true;
+                  try {
+                    var dataUrl = resizeImageSource(video, video.videoWidth || 1280, video.videoHeight || 720, 1280);
+                    stopStream();
+                    resolve(dataUrl);
+                  } catch(err){ stopStream(); reject(err); }
+                }, 90);
+              });
+            }).catch(function(err){ stopStream(); reject(err); });
+          };
+          video.onerror = function(){ if(!done){ done = true; stopStream(); reject(new Error('Capture failed')); } };
+        });
+      })
+      .then(function(dataUrl){
+        if(autoPrompt){ send(autoPrompt, dataUrl); }
+        else { stageVisionImage(dataUrl, 'Shared window / screen'); }
+      })
+      .catch(function(err){
+        if(err && err.name !== 'AbortError' && err.name !== 'NotAllowedError'){
+          showToast('Screen share cancelled or blocked');
+        }
+      });
+  }
+  function triggerVision(mode){
+    if(mode === 'pick'){ captureBrowserScreen(''); return; }
+    if(mode === 'upload'){ if(visionFileInput) visionFileInput.click(); return; }
+    if(isCloud){ captureBrowserScreen('Briefly describe what is on this screen and help if there is an error or question.'); return; }
+    send("what's on my screen");
+  }
+  function positionVisionMenu(){
+    if(!visionBtn || !visionMenu) return;
+    var r = visionBtn.getBoundingClientRect();
+    var w = Math.min(270, window.innerWidth * 0.88);
+    var left = Math.max(10, Math.min(r.left, window.innerWidth - w - 10));
+    visionMenu.style.left = left + 'px';
+    visionMenu.style.bottom = Math.max(12, window.innerHeight - r.top + 10) + 'px';
+    visionMenu.style.top = 'auto';
+  }
+  function isVisionMenuOpen(){
+    if(!visionMenu) return false;
+    return supportsPopover ? visionMenu.matches(':popover-open') : visionMenu.classList.contains('open');
+  }
+  function setVisionMenuOpen(open){
+    if(!visionMenu || !visionBtn) return;
+    if(open){ positionVisionMenu(); }
+    if(supportsPopover){
+      try { open ? visionMenu.showPopover() : visionMenu.hidePopover(); } catch(_){}
+    } else {
+      visionMenu.classList.toggle('open', open);
+      visionBtn.setAttribute('aria-expanded', open ? 'true' : 'false');
+    }
+    if(open){
+      var firstItem = Array.prototype.find.call(visionMenu.querySelectorAll('button'), function(b){ return b.style.display !== 'none'; });
+      if(firstItem) setTimeout(function(){ firstItem.focus(); }, 20);
+    }
+  }
+  if(visionMenu && supportsPopover){
+    visionMenu.addEventListener('toggle', function(ev){
+      var opened = ev.newState === 'open';
+      if(opened) positionVisionMenu();
+      if(visionBtn) visionBtn.setAttribute('aria-expanded', opened ? 'true' : 'false');
+    });
+  }
+  if(visionBtn){
+    visionBtn.addEventListener('click', function(){
+      sfxTap();
+      setVisionMenuOpen(!isVisionMenuOpen());
+    });
+  }
+  if($('visDesktopBtn')){
+    $('visDesktopBtn').addEventListener('click', function(){ sfxTap(); setVisionMenuOpen(false); triggerVision('desktop'); });
+  }
+  if($('visPickBtn')){
+    $('visPickBtn').addEventListener('click', function(){ sfxTap(); setVisionMenuOpen(false); triggerVision('pick'); });
+  }
+  if($('visUploadBtn')){
+    $('visUploadBtn').addEventListener('click', function(){ sfxTap(); setVisionMenuOpen(false); triggerVision('upload'); });
+  }
+  if(visionMenu){
+    visionMenu.addEventListener('keydown', function(e){
+      if(e.key === 'Escape'){ e.preventDefault(); setVisionMenuOpen(false); if(visionBtn) visionBtn.focus(); return; }
+      var items = Array.prototype.filter.call(visionMenu.querySelectorAll('[role="menuitem"]'), function(b){ return b.style.display !== 'none'; });
+      if(!items.length) return;
+      var idx = items.indexOf(document.activeElement);
+      if(e.key === 'ArrowDown'){ e.preventDefault(); items[(idx + 1) % items.length].focus(); }
+      else if(e.key === 'ArrowUp'){ e.preventDefault(); items[(idx - 1 + items.length) % items.length].focus(); }
+      else if(e.key === 'Home'){ e.preventDefault(); items[0].focus(); }
+      else if(e.key === 'End'){ e.preventDefault(); items[items.length - 1].focus(); }
+    });
+  }
+  window.addEventListener('resize', function(){ if(isVisionMenuOpen()) positionVisionMenu(); });
+  document.addEventListener('click', function(e){
+    if(!supportsPopover && isVisionMenuOpen() && !visionMenu.contains(e.target) && e.target !== visionBtn && !visionBtn.contains(e.target)){
+      setVisionMenuOpen(false);
+    }
+  });
+  if(visionFileInput){
+    visionFileInput.addEventListener('change', function(){
+      var f = this.files && this.files[0];
+      if(f) readImageFile(f, f.name);
+      this.value = '';
+    });
+  }
+  if($('visionClearBtn')){
+    $('visionClearBtn').addEventListener('click', function(){ sfxTap(); clearVisionImage(); });
+  }
+  if(visionPreview){
+    visionPreview.addEventListener('click', function(e){
+      var b = e.target.closest('button[data-vprompt]');
+      if(!b) return;
+      sfxTap();
+      send(b.dataset.vprompt);
+    });
+  }
+  document.addEventListener('paste', function(e){
+    var items = (e.clipboardData && e.clipboardData.items) || [];
+    for(var i = 0; i < items.length; i++){
+      if(items[i].type && items[i].type.indexOf('image/') === 0){
+        var file = items[i].getAsFile();
+        if(file){ e.preventDefault(); readImageFile(file, 'Pasted screenshot'); }
+        break;
+      }
+    }
+  });
+  var formBar = $('form');
+  document.addEventListener('dragover', function(e){
+    if(e.dataTransfer && e.dataTransfer.types && Array.prototype.indexOf.call(e.dataTransfer.types, 'Files') !== -1){
+      e.preventDefault();
+      if(formBar) formBar.classList.add('drop-active');
+    }
+  });
+  document.addEventListener('dragleave', function(e){
+    if(e.relatedTarget === null && formBar) formBar.classList.remove('drop-active');
+  });
+  document.addEventListener('drop', function(e){
+    if(formBar) formBar.classList.remove('drop-active');
+    var f = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
+    if(f && f.type && f.type.startsWith('image/')){
+      e.preventDefault();
+      readImageFile(f, f.name || 'Dropped image');
+    }
+  });
+
+  function send(text, imageOverride){
     if(busy) return Promise.resolve();
-    var preOpenedUrl = isCloud ? matchCloudUrl(text) : null;
+    var imgToSend = imageOverride || pendingImage || null;
+    var cleanText = String(text || '').trim();
+    if(!cleanText && imgToSend){ cleanText = 'Briefly describe what is on this screen or image and help if there is an error or question.'; }
+    if(!cleanText) return Promise.resolve();
+    if(!imageOverride && pendingImage){ clearVisionImage(); }
+    var preOpenedUrl = (isCloud && !imgToSend) ? matchCloudUrl(cleanText) : null;
     if(preOpenedUrl) triggerOpenUrl(preOpenedUrl);
     busy = true; offline = false;
-    saveHistory(text); sfxSend(); energyBoost = 1.1;
-    addMsg('you', text);
-    setState('thinking', 'Executing: ' + text);
-    startTimer('Running: ' + text);
+    saveHistory(cleanText); sfxSend(); energyBoost = 1.1;
+    addMsg('you', cleanText, imgToSend);
+    setState('thinking', imgToSend ? 'Inspecting visual input…' : ('Executing: ' + cleanText));
+    startTimer(imgToSend ? 'Analyzing image…' : ('Running: ' + cleanText));
     updateStopControls();
     var streamBubble = createStreamingMsg();
     currentAbort = new AbortController();
-    var reqT0 = performance.now(), firstTok = false, acc = '', openedUrl = preOpenedUrl, finalMeta = { shutdown: false, cancelled: false };
+    var reqT0 = performance.now(), firstTok = false, acc = '', openedUrl = preOpenedUrl;
+    var finalMeta = { shutdown: false, cancelled: false, visionEngine: null, requestScreenShare: false };
 
     return fetch('/api/stream', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ text: text, tz: (Intl && Intl.DateTimeFormat ? Intl.DateTimeFormat().resolvedOptions().timeZone : ''), tz_offset: new Date().getTimezoneOffset() }),
+      body: JSON.stringify({
+        text: cleanText,
+        image: imgToSend,
+        tz: (Intl && Intl.DateTimeFormat ? Intl.DateTimeFormat().resolvedOptions().timeZone : ''),
+        tz_offset: new Date().getTimezoneOffset()
+      }),
       signal: currentAbort.signal
     })
       .then(function(resp){
@@ -2061,6 +2443,8 @@ input[type="range"] { flex: 1; accent-color: var(--blue); height: 28px; cursor: 
               try {
                 var evt = JSON.parse(line.slice(5).trim());
                 if(evt.open_url){ openedUrl = evt.open_url; if(evt.open_url !== preOpenedUrl) triggerOpenUrl(evt.open_url); }
+                if(evt.vision_engine){ finalMeta.visionEngine = evt.vision_engine; }
+                if(evt.request_screen_share){ finalMeta.requestScreenShare = true; }
                 if(evt.token){
                   if(!firstTok){ firstTok = true; latTxt.textContent = Math.round(performance.now() - reqT0) + 'ms'; }
                   acc += evt.token;
@@ -2071,6 +2455,7 @@ input[type="range"] { flex: 1; accent-color: var(--blue); height: 28px; cursor: 
                   if(evt.full && !acc) acc = evt.full;
                   finalMeta.shutdown = !!evt.shutdown;
                   finalMeta.cancelled = !!evt.cancelled;
+                  if(evt.vision_engine) finalMeta.visionEngine = evt.vision_engine;
                 }
               } catch(_){}
             }
@@ -2088,9 +2473,23 @@ input[type="range"] { flex: 1; accent-color: var(--blue); height: 28px; cursor: 
         }
         var finalReply = (acc || 'Done, Sir.').trim();
         streamBubble.finish(finalReply);
-        if(openedUrl){
-          var actsEl = streamBubble.el.querySelector('.msg-actions');
-          if(actsEl){
+        var actsEl = streamBubble.el.querySelector('.msg-actions');
+        if(actsEl){
+          if(finalMeta.visionEngine && finalMeta.visionEngine !== 'none'){
+            var vTag = document.createElement('span');
+            vTag.className = 'vision-tag';
+            vTag.textContent = 'Vision · ' + finalMeta.visionEngine;
+            actsEl.appendChild(vTag);
+          }
+          if(finalMeta.requestScreenShare){
+            var sBtn = document.createElement('button');
+            sBtn.type = 'button';
+            sBtn.className = 'msg-act';
+            sBtn.dataset.vision = 'pick';
+            sBtn.textContent = 'Pick Window / Tab';
+            actsEl.appendChild(sBtn);
+          }
+          if(openedUrl){
             var aBtn = document.createElement('a');
             aBtn.className = 'msg-act';
             aBtn.href = openedUrl;
@@ -2104,7 +2503,7 @@ input[type="range"] { flex: 1; accent-color: var(--blue); height: 28px; cursor: 
         if(drawerOpen) fetchSystem();
         return say(finalReply).then(function(){
           if(finalMeta.shutdown){ awaiting = false; showToast('Jarvis deactivated — say "Jarvis" to wake'); idle(); }
-          if(/(?:^|\b)(?:play\s+.+|open\s+spotify)/i.test(text) && listening){
+          if(/(?:^|\b)(?:play\s+.+|open\s+spotify)/i.test(cleanText) && listening){
             stopListening();
             showToast('Mic paused for full-volume music');
           }
@@ -2132,7 +2531,8 @@ input[type="range"] { flex: 1; accent-color: var(--blue); height: 28px; cursor: 
   function ping(){
     fetch('/api/health').then(function(r){ return r.json().then(function(d){
       setConn(r.ok);
-      if(d && d.cloud){ isCloud = true; var bs = document.querySelector('.brand-sub'); if(bs) bs.textContent = d.supabase_ready ? 'CLOUD · SUPABASE' : 'CLOUD HUD'; var tc = $('pcTelemetryCard'); if(tc) tc.style.display = 'none'; var cc = $('pcControlsCard'); if(cc) cc.style.display = 'none'; useServer = false; updateMicLabel(); var mm = $('micMode'); if(mm) mm.style.display = 'none'; }
+      if(d && d.cloud){ isCloud = true; var bs = document.querySelector('.brand-sub'); if(bs) bs.textContent = d.supabase_ready ? 'CLOUD · SUPABASE' : 'CLOUD HUD'; var tc = $('pcTelemetryCard'); if(tc) tc.style.display = 'none'; var cc = $('pcControlsCard'); if(cc) cc.style.display = 'none'; var vdb = $('visDesktopBtn'); if(vdb) vdb.style.display = 'none'; useServer = false; updateMicLabel(); var mm = $('micMode'); if(mm) mm.style.display = 'none'; }
+      if(visionBtn && d && d.ollama_vision_model){ visionBtn.title = 'Screen Vision · Local ' + d.ollama_vision_model + ' ready'; }
       if(d && d.provider) updateAiBtn(d.provider, d.ollama_model, d.ollama_ready);
       if(d && d.persona) updatePersonaUI(d.persona);
     }); }).catch(function(){ setConn(false); });
@@ -2178,36 +2578,41 @@ input[type="range"] { flex: 1; accent-color: var(--blue); height: 28px; cursor: 
 
   document.addEventListener('keydown', function(e){
     if(e.key === 'Escape'){
+      if(isVisionMenuOpen()){ setVisionMenuOpen(false); return; }
       if(busy || speaking){ e.preventDefault(); cancelActiveTask(); return; }
       if(drawerOpen){ setDrawer(false); return; }
     }
     var tag = document.activeElement && document.activeElement.tagName;
-    if(e.code === 'Space' && !e.repeat && tag !== 'INPUT' && tag !== 'BUTTON'){ e.preventDefault(); talkNow(); }
+    if(e.code === 'Space' && !e.repeat && tag !== 'INPUT' && tag !== 'BUTTON' && tag !== 'TEXTAREA' && tag !== 'SELECT' && !spotBg.classList.contains('open') && !isVisionMenuOpen()){
+      e.preventDefault(); talkNow();
+    }
   });
 
   $('form').addEventListener('submit', function(e){
     e.preventDefault();
     var t = input.value.trim();
-    input.value = ''; go.disabled = true;
-    if(t) send(t);
+    input.value = '';
+    if(t || pendingImage) send(t);
+    updateSendBtn();
   });
-  input.addEventListener('input', function(){ go.disabled = !input.value.trim(); });
+  input.addEventListener('input', updateSendBtn);
   input.addEventListener('keydown', function(e){
-    if(e.key === 'Escape' && !busy && !speaking){ input.value = ''; go.disabled = true; return; }
+    if(e.key === 'Escape' && !busy && !speaking){ input.value = ''; updateSendBtn(); return; }
     if(e.key === 'ArrowUp' && cmdHistory.length){
       e.preventDefault(); histIdx = Math.min(cmdHistory.length - 1, histIdx + 1);
-      input.value = cmdHistory[histIdx]; go.disabled = !input.value.trim();
+      input.value = cmdHistory[histIdx]; updateSendBtn();
     } else if(e.key === 'ArrowDown' && histIdx >= 0){
       e.preventDefault(); histIdx--;
-      input.value = histIdx >= 0 ? cmdHistory[histIdx] : ''; go.disabled = !input.value.trim();
+      input.value = histIdx >= 0 ? cmdHistory[histIdx] : ''; updateSendBtn();
     }
   });
 
   function handleActionButton(b){
     if(!b) return;
-    if(b.hasAttribute('data-send')){ sfxTap(); send(b.dataset.send); }
+    if(b.hasAttribute('data-vision')){ sfxTap(); triggerVision(b.dataset.vision); }
+    else if(b.hasAttribute('data-send')){ sfxTap(); send(b.dataset.send); }
     else if(b.hasAttribute('data-fill')){
-      sfxTap(); input.value = b.dataset.fill; go.disabled = !input.value.trim(); input.focus();
+      sfxTap(); input.value = b.dataset.fill; updateSendBtn(); input.focus();
       if(b.dataset.fill === 'play  in spotify'){ input.setSelectionRange(5, 5); }
     } else if(b.hasAttribute('data-copy')){ sfxTap(); copyText(b.dataset.copy); }
     else if(b.hasAttribute('data-speak')){ sfxTap(); say(b.dataset.speak); }
@@ -2233,6 +2638,9 @@ input[type="range"] { flex: 1; accent-color: var(--blue); height: 28px; cursor: 
   var islandEl = $('dynamicIsland'), islandTxt = $('islandTxt'), islandMeta = $('islandMeta');
   var spotBg = $('spotBg'), spotInput = $('spotInput'), spotList = $('spotList');
   var spotCommands = [
+    { title: 'Screen Vision (Inspect Screen)', desc: 'Capture and explain what is on your screen', vision: 'auto', tag: 'Vision' },
+    { title: 'Share Window or Tab to Jarvis', desc: 'Pick any window/tab for visual debugging', vision: 'pick', tag: 'Vision' },
+    { title: 'Debug Error on Screen', desc: 'Analyze your screen and diagnose visible errors', cmd: 'debug the error on my screen', tag: 'Vision' },
     { title: 'Open Spotify', desc: 'Launch Spotify desktop app', cmd: 'open spotify', tag: 'Music' },
     { title: 'Play Song on Spotify', desc: 'Type a song to play directly in Spotify', fill: 'play  in spotify', tag: 'Music' },
     { title: 'Summarize Clipboard', desc: 'Read & summarize what you copied', cmd: 'summarize my clipboard', tag: 'Utility' },
@@ -2277,7 +2685,7 @@ input[type="range"] { flex: 1; accent-color: var(--blue); height: 28px; cursor: 
       return;
     }
     spotList.innerHTML = items.map(function(c){
-      var attr = c.fill ? ('data-spotfill="' + escapeHtml(c.fill) + '"') : ('data-spotsend="' + escapeHtml(c.cmd) + '"');
+      var attr = c.vision ? ('data-spotvision="' + escapeHtml(c.vision) + '"') : (c.fill ? ('data-spotfill="' + escapeHtml(c.fill) + '"') : ('data-spotsend="' + escapeHtml(c.cmd) + '"'));
       return '<button class="spot-item" type="button" ' + attr + '><div><b>' + escapeHtml(c.title) + '</b><span>' + escapeHtml(c.desc) + '</span></div><span class="spot-tag">' + escapeHtml(c.tag) + '</span></button>';
     }).join('');
   }
@@ -2303,10 +2711,11 @@ input[type="range"] { flex: 1; accent-color: var(--blue); height: 28px; cursor: 
   spotList.addEventListener('click', function(e){
     var b = e.target.closest('button'); if(!b) return;
     sfxTap(); closeSpot();
-    if(b.hasAttribute('data-spotsend')) send(b.dataset.spotsend);
+    if(b.hasAttribute('data-spotvision')) triggerVision(b.dataset.spotvision);
+    else if(b.hasAttribute('data-spotsend')) send(b.dataset.spotsend);
     else if(b.hasAttribute('data-spotfill')){
       input.value = b.dataset.spotfill;
-      go.disabled = !input.value.trim();
+      updateSendBtn();
       input.focus();
       if(b.dataset.spotfill === 'play  in spotify') input.setSelectionRange(5, 5);
     }

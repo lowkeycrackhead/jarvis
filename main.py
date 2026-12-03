@@ -135,6 +135,7 @@ recognizer = sr.Recognizer() if sr is not None else None
 _mixer_initialized: bool = False
 _ai_lock = threading.Lock()
 _resolved_ollama_model: str | None = None
+_resolved_ollama_vision_model: str | None = None
 _ollama_last_probe: float = 0.0
 _conversation_history: list[tuple[str, str]] = []
 
@@ -153,10 +154,13 @@ def set_ai_provider(mode: str) -> str:
 
 def get_ai_status() -> dict[str, Any]:
     """Return current AI engine configuration, detected Ollama model, and persona."""
+    _probe_ollama_model(force=False)
     return {
         "provider": ai_provider,
         "ollama_model": _resolved_ollama_model or DEFAULT_OLLAMA_MODEL,
-        "ollama_ready": bool(_probe_ollama_model(force=False)),
+        "ollama_ready": bool(_resolved_ollama_model),
+        "ollama_vision_model": _resolved_ollama_vision_model,
+        "vision_ready": True,
         "persona": extras.get_persona(),
     }
 
@@ -249,7 +253,7 @@ def _probe_ollama_model(force: bool = False) -> str | None:
     installed model (preferring OLLAMA_MODEL / llama3.2:3b / gemma3:4b / phi4-mini).
     Caches probe result for 15 seconds to keep voice replies instant.
     """
-    global _resolved_ollama_model, _ollama_last_probe
+    global _resolved_ollama_model, _resolved_ollama_vision_model, _ollama_last_probe
     now = time.monotonic()
     if not force and (now - _ollama_last_probe) < 15.0:
         return _resolved_ollama_model
@@ -263,7 +267,18 @@ def _probe_ollama_model(force: bool = False) -> str | None:
             installed = [str(m.get("name", "")).strip() for m in (data.get("models") or []) if m.get("name")]
             if not installed:
                 _resolved_ollama_model = None
+                _resolved_ollama_vision_model = None
                 return None
+
+            _resolved_ollama_vision_model = None
+            for cand in extras.VISION_MODEL_CANDIDATES:
+                for name in installed:
+                    nl = name.lower()
+                    if nl == cand or (cand == "gemma3:latest" and nl == "gemma3") or nl.startswith(cand + ":") or nl.startswith(cand + "-"):
+                        _resolved_ollama_vision_model = name
+                        break
+                if _resolved_ollama_vision_model:
+                    break
 
             # Match preferred model first, then fast 3B/4B voice models, then first installed model
             priority = [preferred, "llama3.2:1b", "llama3.2:3b", "gemma3:4b", "phi4-mini"]
@@ -277,6 +292,7 @@ def _probe_ollama_model(force: bool = False) -> str | None:
             return _resolved_ollama_model
     except Exception:
         _resolved_ollama_model = None
+        _resolved_ollama_vision_model = None
         return None
 
 
@@ -1082,6 +1098,50 @@ def _extract_spotify_song(raw_command: str) -> str | None:
     return None
 
 
+def is_screen_vision_query(text: str) -> bool:
+    """Return True if the user is asking Jarvis to look at, read, explain, or debug the screen."""
+    low = str(text or "").lower().strip()
+    if not low or "lock" in low:
+        return False
+    if "screen vision" in low or "see my screen" in low:
+        return True
+    if re.search(
+        r"\b(?:what(?:'s|\s+is|\s+are)?\s+(?:on|wrong\s+with|wrong\s+on)|analyze|analyse|inspect|read|explain|describe|summarize|debug|look\s+at|check|help\s+with)\s+(?:the\s+|my\s+)?(?:current\s+)?screen\b",
+        low,
+    ):
+        return True
+    if re.search(r"\b(?:on|in|from)\s+(?:my|the)\s+screen\b", low):
+        return True
+    if re.search(r"\b(?:analyze|analyse|inspect|read|explain|describe|summarize|debug|what(?:'s|\s+is))\b.*\bscreenshot\b", low):
+        return True
+    return False
+
+
+def analyze_screen_command(
+    question: str = "",
+    image_data: str | bytes | None = None,
+    save_capture: bool = False,
+) -> dict[str, Any]:
+    """Run screen/image vision analysis and record a summary in conversation memory for follow-ups."""
+    clean_q = (question or "").strip() or "Briefly describe what is on my screen and help if there is an error or question."
+    res = extras.analyze_screen_detailed(
+        clean_q,
+        image_data=image_data,
+        provider=ai_provider,
+        ollama_url=OLLAMA_BASE_URL,
+        keep_alive=OLLAMA_KEEP_ALIVE,
+        text_ai_fn=generate_ai_reply,
+        save_capture=save_capture,
+        cancel_check=is_cancelled,
+    )
+    reply = str(res.get("reply") or "").strip()
+    if res.get("ok") and reply and not is_cancelled():
+        with _ai_lock:
+            _conversation_history.append((f"[Screen Vision] {clean_q}", reply))
+            del _conversation_history[:-10]
+    return res
+
+
 def processcommand(c: str, tz_name: str | None = None, tz_offset_min: int | None = None) -> bool:
     global music_playing, spotify_playing
     clear_cancel()
@@ -1207,7 +1267,13 @@ def processcommand(c: str, tz_name: str | None = None, tz_offset_min: int | None
             speak(f"You have {len(notes)} notes. Latest: {preview}")
         return False
 
-    # PC Controls & Telemetry
+    # Screen Vision & PC Controls & Telemetry
+    if is_screen_vision_query(raw):
+        save_flag = "save" in command or "screenshot" in command
+        res = analyze_screen_command(raw, save_capture=save_flag)
+        if not is_cancelled() and res.get("reply"):
+            speak(res["reply"])
+        return False
     if any(p in command for p in ("take a screenshot", "capture screen", "screenshot")):
         path, _ = extras.capture_screenshot(save=True)
         speak("Screenshot saved, Sir." if path else "I couldn't take a screenshot, Sir. Make sure Pillow is installed.")

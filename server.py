@@ -74,6 +74,8 @@ def _is_direct_action_command(text: str) -> bool:
         return True
     if main.is_datetime_query(low):
         return True
+    if main.is_screen_vision_query(raw):
+        return True
     if main._extract_spotify_song(raw) is not None:
         return True
     prefixes = ("open ", "launch ", "start ", "close ", "play ", "note down ", "take a note ", "add note ", "add a note ", "remember that ")
@@ -112,6 +114,8 @@ def health():
         provider=ai["provider"],
         ollama_model=ai["ollama_model"],
         ollama_ready=ai["ollama_ready"],
+        ollama_vision_model=ai.get("ollama_vision_model"),
+        vision_ready=bool(ai.get("vision_ready", True)),
         persona=ai.get("persona", "butler"),
         cloud=bool(getattr(main, "IS_CLOUD", False)),
         supabase_ready=extras.is_supabase_connected(),
@@ -197,11 +201,15 @@ def stream_command():
     """Stream AI replies word-by-word via Server-Sent Events (SSE), or run direct actions."""
     body = request.get_json(silent=True) or {}
     text = str(body.get("text", "")).strip()
+    image_data = body.get("image") or None
+    save_capture = bool(body.get("save_capture", False))
     tz_name = body.get("tz") or None
     tz_offset = body.get("tz_offset")
     main.set_request_city(request.headers.get("x-vercel-ip-city", ""))
-    if not text:
+    if not text and not image_data:
         return jsonify(error="Empty command"), 400
+    if not text and image_data:
+        text = "Briefly describe what is on this screen or image and help if there is an error or question."
 
     def generate():
         with lock:
@@ -211,6 +219,7 @@ def stream_command():
             active_task["label"] = text
             shutdown = False
             full_parts: list[str] = []
+            vision_engine = None
             try:
                 low = text.lower()
                 if low in {"thank you", "thanks", "thank you jarvis", "thanks jarvis"}:
@@ -218,6 +227,17 @@ def stream_command():
                     shutdown = True
                     full_parts.append(msg)
                     yield f"data: {json.dumps({'token': msg})}\n\n"
+                elif image_data:
+                    vres = main.analyze_screen_command(text, image_data=image_data, save_capture=save_capture)
+                    vision_engine = vres.get("engine")
+                    if not main.is_cancelled():
+                        vmsg = str(vres.get("reply") or "Done, Sir.")
+                        full_parts.append(vmsg)
+                        yield f"data: {json.dumps({'token': vmsg, 'vision_engine': vision_engine, 'needs_capture': bool(vres.get('needs_capture'))})}\n\n"
+                elif getattr(main, "IS_CLOUD", False) and main.is_screen_vision_query(text):
+                    msg = "Choose a window or tab in the screen picker so I can inspect it, Sir."
+                    full_parts.append(msg)
+                    yield f"data: {json.dumps({'token': msg, 'request_screen_share': True})}\n\n"
                 elif getattr(main, "IS_CLOUD", False) and _cloud_web_url(text)[1]:
                     c_reply, c_url = _cloud_web_url(text)
                     full_parts.append(c_reply or "Opening, Sir.")
@@ -243,9 +263,9 @@ def stream_command():
                 active_task["label"] = ""
             final_txt = "".join(full_parts).strip()
             if final_txt and not cancelled:
-                extras.save_message("user", text, extras.get_persona())
+                extras.save_message("user", f"[Image] {text}" if image_data else text, extras.get_persona())
                 extras.save_message("assistant", final_txt, extras.get_persona())
-            yield f"data: {json.dumps({'done': True, 'full': final_txt, 'shutdown': shutdown, 'cancelled': cancelled})}\n\n"
+            yield f"data: {json.dumps({'done': True, 'full': final_txt, 'shutdown': shutdown, 'cancelled': cancelled, 'vision_engine': vision_engine})}\n\n"
 
     return Response(
         stream_with_context(generate()),
@@ -258,11 +278,14 @@ def stream_command():
 def command():
     body = request.get_json(silent=True) or {}
     text = str(body.get("text", "")).strip()
+    image_data = body.get("image") or None
     tz_name = body.get("tz") or None
     tz_offset = body.get("tz_offset")
     main.set_request_city(request.headers.get("x-vercel-ip-city", ""))
-    if not text:
+    if not text and not image_data:
         return jsonify(replies=[], shutdown=False, cancelled=False)
+    if not text and image_data:
+        text = "Briefly describe what is on this screen or image and help if there is an error or question."
 
     with lock:
         replies.clear()
@@ -276,6 +299,10 @@ def command():
             if low in {"thank you", "thanks", "thank you jarvis", "thanks jarvis"}:
                 replies.append("You are welcome, Sir.")
                 shutdown = True
+            elif image_data:
+                vres = main.analyze_screen_command(text, image_data=image_data)
+                if not main.is_cancelled() and vres.get("reply"):
+                    replies.append(str(vres["reply"]))
             else:
                 shutdown = bool(main.processcommand(text, tz_name=tz_name, tz_offset_min=tz_offset))
             cancelled = bool(main.is_cancelled())
@@ -291,6 +318,40 @@ def command():
             out = list(replies) or ["Done, Sir."]
 
     return jsonify(replies=out, shutdown=shutdown, cancelled=cancelled)
+
+
+@app.post("/api/vision")
+def screen_vision():
+    """Analyze a desktop screenshot (local) or a browser-captured/uploaded image."""
+    body = request.get_json(silent=True) or {}
+    question = str(body.get("question") or body.get("text") or "").strip()
+    image_data = body.get("image") or None
+    save_capture = bool(body.get("save", False))
+
+    with lock:
+        main.clear_cancel()
+        active_task["running"] = True
+        active_task["label"] = question or "Screen Vision"
+        try:
+            res = main.analyze_screen_command(question, image_data=image_data, save_capture=save_capture)
+            cancelled = bool(main.is_cancelled())
+        except Exception as err:
+            return jsonify(ok=False, error=str(err)), 500
+        finally:
+            active_task["running"] = False
+            active_task["label"] = ""
+
+    if not cancelled and res.get("ok") and res.get("reply"):
+        extras.save_message("user", question or "Screen Vision", extras.get_persona())
+        extras.save_message("assistant", str(res["reply"]), extras.get_persona())
+    return jsonify(
+        ok=bool(res.get("ok")) and not cancelled,
+        reply="Task cancelled, Sir." if cancelled else str(res.get("reply") or ""),
+        engine=res.get("engine", "none"),
+        saved_path=res.get("saved_path"),
+        needs_capture=bool(res.get("needs_capture")),
+        cancelled=cancelled,
+    )
 
 
 @app.post("/api/listen")

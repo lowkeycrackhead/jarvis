@@ -12,11 +12,12 @@ import os
 import re
 import shutil
 import subprocess
+import tempfile
 import threading
 import time
 import urllib.request
 import uuid
-from typing import Any
+from typing import Any, Callable
 
 try:
     import psutil  # type: ignore[import-not-found]
@@ -24,8 +25,9 @@ except Exception:
     psutil = None
 
 try:
-    from PIL import ImageGrab  # type: ignore[import-not-found]
+    from PIL import Image, ImageGrab  # type: ignore[import-not-found]
 except Exception:
+    Image = None
     ImageGrab = None
 
 try:
@@ -501,6 +503,62 @@ def get_clipboard_text() -> str:
 
 
 # --- Screenshot & Screen Vision ---
+VISION_MODEL_CANDIDATES: tuple[str, ...] = (
+    "gemma3:4b",
+    "gemma3:12b",
+    "gemma3:27b",
+    "gemma3:latest",
+    "llama3.2-vision",
+    "qwen2.5vl",
+    "qwen3-vl",
+    "llava",
+    "minicpm-v",
+    "moondream",
+    "bakllava",
+    "granite3.2-vision",
+)
+
+
+def decode_image_input(image_data: str | bytes | None, max_bytes: int = 8 * 1024 * 1024) -> tuple[bytes | None, str]:
+    """Decode a base64 / data-URL or raw image bytes and normalize size for vision APIs."""
+    if not image_data:
+        return None, "image/jpeg"
+    mime_type = "image/jpeg"
+    raw_bytes: bytes | None = None
+    if isinstance(image_data, (bytes, bytearray)):
+        raw_bytes = bytes(image_data)
+    else:
+        txt = str(image_data).strip()
+        m = re.match(r"^data:(image/[a-zA-Z0-9.+-]+);base64,(.+)$", txt, flags=re.IGNORECASE | re.DOTALL)
+        if m:
+            mime_type = m.group(1).lower()
+            txt = m.group(2).strip()
+        try:
+            raw_bytes = base64.b64decode(txt, validate=False)
+        except Exception:
+            return None, mime_type
+    if not raw_bytes or len(raw_bytes) > max_bytes:
+        return None, mime_type
+
+    if raw_bytes.startswith(b"\x89PNG"):
+        mime_type = "image/png"
+    elif raw_bytes.startswith(b"\xff\xd8"):
+        mime_type = "image/jpeg"
+    elif raw_bytes[:4] == b"RIFF" and raw_bytes[8:12] == b"WEBP":
+        mime_type = "image/webp"
+
+    if Image is not None:
+        try:
+            with Image.open(io.BytesIO(raw_bytes)) as img:
+                img.thumbnail((1280, 1280))
+                buf = io.BytesIO()
+                img.convert("RGB").save(buf, format="JPEG", quality=82)
+                return buf.getvalue(), "image/jpeg"
+        except Exception:
+            pass
+    return raw_bytes, mime_type
+
+
 def capture_screenshot(save: bool = True) -> tuple[str | None, bytes | None]:
     """Capture desktop screenshot; returns (saved_path, jpeg_bytes)."""
     saved_path = None
@@ -522,6 +580,335 @@ def capture_screenshot(save: bool = True) -> tuple[str | None, bytes | None]:
     return saved_path, jpeg_bytes
 
 
+def probe_ollama_vision_model(ollama_url: str = "http://127.0.0.1:11434") -> str | None:
+    """Return an installed Ollama multimodal vision model name, or None."""
+    try:
+        req = urllib.request.Request(f"{ollama_url.rstrip('/')}/api/tags", method="GET")
+        with urllib.request.urlopen(req, timeout=1.2) as resp:
+            tags = json.loads(resp.read().decode("utf-8", errors="ignore"))
+        installed = [str(m.get("name", "")).strip() for m in (tags.get("models") or []) if m.get("name")]
+        for cand in VISION_MODEL_CANDIDATES:
+            for name in installed:
+                nl = name.lower()
+                if nl == cand or (cand == "gemma3:latest" and nl == "gemma3") or nl.startswith(cand + ":") or nl.startswith(cand + "-"):
+                    return name
+    except Exception:
+        pass
+    return None
+
+
+def _resolve_gemini_key(explicit_key: str = "") -> str:
+    key = (explicit_key or os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY") or "").strip()
+    if not key or "put_your_" in key.lower():
+        return ""
+    return key
+
+
+def _gemini_vision(
+    image_bytes: bytes,
+    mime_type: str,
+    prompt: str,
+    gemini_key: str = "",
+    genai_module: Any = None,
+    types_module: Any = None,
+) -> str | None:
+    """Analyze an image using Gemini 2.5 Flash via SDK or direct REST fallback."""
+    key = _resolve_gemini_key(gemini_key)
+    if not key:
+        return None
+    full_prompt = f"{get_system_instruction()}\n\nUser asks about their screen/image: {prompt}"
+
+    if genai_module is None or types_module is None:
+        try:
+            from google import genai as _genai  # type: ignore[import-not-found]
+            from google.genai import types as _types  # type: ignore[import-not-found]
+            genai_module, types_module = _genai, _types
+        except Exception:
+            genai_module, types_module = None, None
+
+    if genai_module is not None and types_module is not None:
+        try:
+            client = genai_module.Client(api_key=key)
+            part = types_module.Part.from_bytes(data=image_bytes, mime_type=mime_type)
+            resp = client.models.generate_content(model="gemini-2.5-flash", contents=[part, full_prompt])
+            txt = (getattr(resp, "text", None) or "").strip()
+            if txt:
+                return txt
+        except Exception as err:
+            print(f"Gemini vision SDK warning: {err}")
+
+    try:
+        b64 = base64.b64encode(image_bytes).decode("ascii")
+        payload = {
+            "contents": [
+                {
+                    "parts": [
+                        {"inline_data": {"mime_type": mime_type, "data": b64}},
+                        {"text": full_prompt},
+                    ]
+                }
+            ],
+            "generationConfig": {"maxOutputTokens": 280, "temperature": 0.35},
+        }
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key={urllib.request.quote(key)}"
+        req = urllib.request.Request(
+            url,
+            data=json.dumps(payload).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=16) as resp:
+            parsed = json.loads(resp.read().decode("utf-8", errors="ignore"))
+        cands = parsed.get("candidates") or []
+        if cands:
+            parts = ((cands[0].get("content") or {}).get("parts")) or []
+            txt = "".join(str(p.get("text") or "") for p in parts).strip()
+            if txt:
+                return txt
+    except Exception as err:
+        print(f"Gemini vision REST warning: {err}")
+    return None
+
+
+def _ollama_vision(
+    image_bytes: bytes,
+    prompt: str,
+    ollama_url: str = "http://127.0.0.1:11434",
+    keep_alive: str = "60s",
+) -> tuple[str | None, str | None]:
+    """Analyze an image with a local Ollama vision model; returns (reply, model_name)."""
+    vision_model = probe_ollama_vision_model(ollama_url)
+    if not vision_model:
+        return None, None
+    try:
+        b64 = base64.b64encode(image_bytes).decode("ascii")
+        payload = {
+            "model": vision_model,
+            "stream": False,
+            "keep_alive": keep_alive,
+            "messages": [
+                {"role": "system", "content": get_system_instruction()},
+                {"role": "user", "content": prompt, "images": [b64]},
+            ],
+            "options": {"num_predict": 220, "temperature": 0.35},
+        }
+        vreq = urllib.request.Request(
+            f"{ollama_url.rstrip('/')}/api/chat",
+            data=json.dumps(payload).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(vreq, timeout=35) as vresp:
+            parsed = json.loads(vresp.read().decode("utf-8", errors="ignore"))
+            content = str((parsed.get("message") or {}).get("content") or "").strip()
+            if content:
+                return content, vision_model
+    except Exception as err:
+        print(f"Ollama vision warning ({vision_model}): {err}")
+    return None, vision_model
+
+
+def _pollinations_vision(image_bytes: bytes, mime_type: str, prompt: str) -> str | None:
+    """Keyless cloud vision fallback via OpenAI-compatible multimodal endpoint."""
+    try:
+        b64 = base64.b64encode(image_bytes).decode("ascii")
+        payload = {
+            "model": "openai",
+            "messages": [
+                {"role": "system", "content": get_system_instruction()},
+                {
+                    "role": "user",
+                    "content": [
+                        {"type": "text", "text": prompt},
+                        {"type": "image_url", "image_url": {"url": f"data:{mime_type};base64,{b64}"}},
+                    ],
+                },
+            ],
+        }
+        req = urllib.request.Request(
+            "https://text.pollinations.ai/openai",
+            data=json.dumps(payload).encode("utf-8"),
+            headers={"Content-Type": "application/json", "User-Agent": "JarvisVoiceAssistant/1.0"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=14) as resp:
+            raw = resp.read().decode("utf-8", errors="ignore").strip()
+            try:
+                parsed = json.loads(raw)
+                choices = parsed.get("choices") or []
+                if choices:
+                    content = str((choices[0].get("message") or {}).get("content") or "").strip()
+                    if content:
+                        return content
+            except Exception:
+                if raw and "<!DOCTYPE" not in raw and "<html" not in raw.lower():
+                    return raw
+    except Exception as err:
+        print(f"Cloud vision warning: {err}")
+    return None
+
+
+def _windows_ocr_extract(image_bytes: bytes, mime_type: str = "image/jpeg") -> str:
+    """Extract visible text from an image using built-in Windows WinRT OCR (offline, zero deps)."""
+    if os.name != "nt" or not image_bytes:
+        return ""
+    ext = ".png" if mime_type == "image/png" else ".jpg"
+    fd, tmp_path = tempfile.mkstemp(prefix="jarvis_ocr_", suffix=ext)
+    os.close(fd)
+    ps = (
+        "Add-Type -AssemblyName System.Runtime.WindowsRuntime\n"
+        "$null = [Windows.Media.Ocr.OcrEngine, Windows.Foundation, ContentType=WindowsRuntime]\n"
+        "$null = [Windows.Graphics.Imaging.BitmapDecoder, Windows.Foundation, ContentType=WindowsRuntime]\n"
+        "$asTaskGeneric = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object { $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1' })[0]\n"
+        "function Await($WinRtTask, $ResultType) {\n"
+        "  $asTask = $asTaskGeneric.MakeGenericMethod($ResultType)\n"
+        "  $netTask = $asTask.Invoke($null, @($WinRtTask))\n"
+        "  $netTask.Wait(-1) | Out-Null\n"
+        "  $netTask.Result\n"
+        "}\n"
+        "$fs = [System.IO.File]::OpenRead($env:JARVIS_OCR_PATH)\n"
+        "try {\n"
+        "  $stream = [System.IO.WindowsRuntimeStreamExtensions]::AsRandomAccessStream($fs)\n"
+        "  $decoder = Await ([Windows.Graphics.Imaging.BitmapDecoder]::CreateAsync($stream)) ([Windows.Graphics.Imaging.BitmapDecoder])\n"
+        "  $bitmap = Await ($decoder.GetSoftwareBitmapAsync()) ([Windows.Graphics.Imaging.SoftwareBitmap])\n"
+        "  $engine = [Windows.Media.Ocr.OcrEngine]::TryCreateFromUserProfileLanguages()\n"
+        "  if ($engine) { $res = Await ($engine.RecognizeAsync($bitmap)) ([Windows.Media.Ocr.OcrResult]); Write-Output $res.Text }\n"
+        "} finally {\n"
+        "  $fs.Dispose()\n"
+        "}"
+    )
+    env = os.environ.copy()
+    env["JARVIS_OCR_PATH"] = tmp_path
+    try:
+        with open(tmp_path, "wb") as fh:
+            fh.write(image_bytes)
+        res = subprocess.run(
+            ["powershell", "-NoProfile", "-Command", ps],
+            capture_output=True,
+            text=True,
+            timeout=10.0,
+            env=env,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            check=False,
+        )
+        return (res.stdout or "").strip()[:3500]
+    except Exception:
+        return ""
+    finally:
+        try:
+            if os.path.exists(tmp_path):
+                os.remove(tmp_path)
+        except OSError:
+            pass
+
+
+def analyze_screen_detailed(
+    question: str = "",
+    *,
+    image_data: str | bytes | None = None,
+    provider: str = "auto",
+    ollama_url: str = "http://127.0.0.1:11434",
+    keep_alive: str = "60s",
+    gemini_key: str = "",
+    genai_module: Any = None,
+    types_module: Any = None,
+    text_ai_fn: Callable[[str], str] | None = None,
+    save_capture: bool = False,
+    cancel_check: Callable[[], bool] | None = None,
+) -> dict[str, Any]:
+    """Analyze a provided image or live desktop screenshot across local & cloud vision providers."""
+    cancelled = cancel_check or (lambda: False)
+    saved_path: str | None = None
+
+    if image_data:
+        img_bytes, mime_type = decode_image_input(image_data)
+        if not img_bytes:
+            return {
+                "ok": False,
+                "reply": "That image could not be read or exceeds 8 MB, Sir.",
+                "engine": "none",
+                "saved_path": None,
+                "needs_capture": False,
+            }
+    elif os.name == "nt":
+        saved_path, img_bytes = capture_screenshot(save=save_capture)
+        mime_type = "image/jpeg"
+        if not img_bytes:
+            return {
+                "ok": False,
+                "reply": "I couldn't capture your screen, Sir. Make sure Pillow is installed (pip install Pillow).",
+                "engine": "none",
+                "saved_path": saved_path,
+                "needs_capture": False,
+            }
+    else:
+        return {
+            "ok": False,
+            "reply": "In Cloud mode, please choose Share Window or Tab (or paste an image) so I can see your screen, Sir.",
+            "engine": "none",
+            "saved_path": None,
+            "needs_capture": True,
+        }
+
+    prompt = (question or "").strip() or "Briefly describe what is on my screen and help if there is an error or question."
+    mode = (provider or "auto").strip().lower()
+
+    if cancelled():
+        return {"ok": False, "reply": "", "engine": "cancelled", "saved_path": saved_path, "needs_capture": False}
+
+    # 1. Local Ollama multimodal vision (when in auto or ollama mode)
+    if mode in {"auto", "ollama"}:
+        ans, vmodel = _ollama_vision(img_bytes, prompt, ollama_url=ollama_url, keep_alive=keep_alive)
+        if ans:
+            return {"ok": True, "reply": ans, "engine": f"ollama:{vmodel}", "saved_path": saved_path, "needs_capture": False}
+
+    if cancelled():
+        return {"ok": False, "reply": "", "engine": "cancelled", "saved_path": saved_path, "needs_capture": False}
+
+    # 2. Cloud multimodal vision (Gemini -> keyless Pollinations) when not locked to ollama-only
+    if mode in {"auto", "cloud"}:
+        g_ans = _gemini_vision(img_bytes, mime_type, prompt, gemini_key=gemini_key, genai_module=genai_module, types_module=types_module)
+        if g_ans:
+            return {"ok": True, "reply": g_ans, "engine": "gemini", "saved_path": saved_path, "needs_capture": False}
+        if cancelled():
+            return {"ok": False, "reply": "", "engine": "cancelled", "saved_path": saved_path, "needs_capture": False}
+        p_ans = _pollinations_vision(img_bytes, mime_type, prompt)
+        if p_ans:
+            return {"ok": True, "reply": p_ans, "engine": "cloud", "saved_path": saved_path, "needs_capture": False}
+
+    if cancelled():
+        return {"ok": False, "reply": "", "engine": "cancelled", "saved_path": saved_path, "needs_capture": False}
+
+    # 3. Offline Windows OCR + text LLM fallback (works even with text-only llama3.2:1b / 3b!)
+    if os.name == "nt":
+        ocr_text = _windows_ocr_extract(img_bytes, mime_type=mime_type)
+        if ocr_text and not cancelled():
+            if text_ai_fn is not None:
+                ocr_prompt = (
+                    f"The user asked about their screen: \"{prompt}\".\n"
+                    f"Text read from the screen via OCR:\n{ocr_text}\n\n"
+                    "Answer their question concisely based on this screen text."
+                )
+                txt_ans = (text_ai_fn(ocr_prompt) or "").strip()
+                if txt_ans and not txt_ans.startswith("Ollama is not running") and txt_ans != "I am online and ready to assist you, Sir.":
+                    return {"ok": True, "reply": txt_ans, "engine": "windows-ocr", "saved_path": saved_path, "needs_capture": False}
+            preview = re.sub(r"\s+", " ", ocr_text).strip()[:480]
+            return {"ok": True, "reply": f"I read this text on your screen, Sir: {preview}", "engine": "windows-ocr", "saved_path": saved_path, "needs_capture": False}
+
+    hint = (
+        "Run 'ollama pull gemma3:4b' for offline visual inspection."
+        if mode == "ollama"
+        else "Run 'ollama pull gemma3:4b' or set GEMINI_API_KEY in .env for full multimodal vision."
+    )
+    return {
+        "ok": False,
+        "reply": f"Screen captured, Sir, but no vision engine could analyze it right now. {hint}",
+        "engine": "none",
+        "saved_path": saved_path,
+        "needs_capture": False,
+    }
+
+
 def analyze_screen(
     question: str,
     ollama_url: str = "http://127.0.0.1:11434",
@@ -529,71 +916,15 @@ def analyze_screen(
     genai_module: Any = None,
     types_module: Any = None,
 ) -> str:
-    """Capture screen and ask Gemini or a local Ollama vision model to explain it."""
-    saved_path, jpeg_bytes = capture_screenshot(save=False)
-    if not jpeg_bytes:
-        return "I couldn't capture your screen, Sir. Make sure Pillow is installed (pip install Pillow)."
-
-    prompt = question.strip() or "Briefly describe what is on my screen and help if there is an error or question."
-
-    # 1. Try Gemini Vision first if API key is present
-    if gemini_key and genai_module is not None and types_module is not None:
-        try:
-            client = genai_module.Client(api_key=gemini_key)
-            part = types_module.Part.from_bytes(data=jpeg_bytes, mime_type="image/jpeg")
-            resp = client.models.generate_content(
-                model="gemini-2.5-flash",
-                contents=[part, f"{get_system_instruction()}\n\nUser asks about their screen: {prompt}"],
-            )
-            txt = (getattr(resp, "text", None) or "").strip()
-            if txt:
-                return txt
-        except Exception as err:
-            print(f"Gemini vision warning: {err}")
-
-    # 2. Try local Ollama vision model (e.g. gemma3:4b, llama3.2-vision, llava, minicpm-v)
-    try:
-        req = urllib.request.Request(f"{ollama_url}/api/tags", method="GET")
-        with urllib.request.urlopen(req, timeout=1.5) as resp:
-            tags = json.loads(resp.read().decode("utf-8", errors="ignore"))
-        installed = [str(m.get("name", "")) for m in (tags.get("models") or [])]
-        vision_model = None
-        for cand in ("gemma3:4b", "gemma3", "llama3.2-vision", "llava", "minicpm-v", "qwen2.5vl"):
-            for name in installed:
-                if name.lower().startswith(cand):
-                    vision_model = name
-                    break
-            if vision_model:
-                break
-        if vision_model:
-            b64 = base64.b64encode(jpeg_bytes).decode("ascii")
-            payload = {
-                "model": vision_model,
-                "stream": False,
-                "messages": [
-                    {"role": "system", "content": get_system_instruction()},
-                    {"role": "user", "content": prompt, "images": [b64]},
-                ],
-                "options": {"num_predict": 180},
-            }
-            vreq = urllib.request.Request(
-                f"{ollama_url}/api/chat",
-                data=json.dumps(payload).encode("utf-8"),
-                headers={"Content-Type": "application/json"},
-                method="POST",
-            )
-            with urllib.request.urlopen(vreq, timeout=30) as vresp:
-                parsed = json.loads(vresp.read().decode("utf-8", errors="ignore"))
-                content = str((parsed.get("message") or {}).get("content") or "").strip()
-                if content:
-                    return content
-    except Exception as err:
-        print(f"Ollama vision warning: {err}")
-
-    return (
-        "Screen captured, Sir, but no vision model is active. "
-        "Add a GEMINI_API_KEY in .env or run 'ollama pull gemma3:4b' for local screen vision."
+    """Capture screen and ask Gemini, Ollama vision, keyless cloud vision, or OCR to explain it."""
+    res = analyze_screen_detailed(
+        question,
+        ollama_url=ollama_url,
+        gemini_key=gemini_key,
+        genai_module=genai_module,
+        types_module=types_module,
     )
+    return str(res.get("reply") or "")
 
 
 # --- Spotify Live "Now Playing" Reader & Media Controls (Windows, zero API keys) ---
